@@ -10,10 +10,11 @@ from decimal import Decimal, ROUND_HALF_UP
 
 from rapidfuzz import fuzz
 
-from loader import CLIENT_DIR, DATA_DIR, WORKED_DIR, day, document, load_bank_lines, load_documents, load_stripe, load_till
+from loader import CLIENT_DIR, DATA_DIR, WORKED_DIR, csv_rows, day, document, load_bank_lines, load_documents, load_stripe, load_till, money, source
 
 REFERENCE = re.compile(r"\b[A-Z]{2,5}-(?:[A-Z0-9]+-)*\d+\b")
 NAME_SCORE = 83
+FX_SPREAD_LIMIT = Decimal("0.05")
 
 
 def references(text):
@@ -82,12 +83,37 @@ def _document_key(doc):
     return first["file"], first.get("page"), first.get("sheet"), first["row"]
 
 
+def _fx_match(line, doc, rate_record):
+    if (doc["ref"] not in references(line["description"])
+            or name_score(line["description"], doc["payee"]) < NAME_SCORE
+            or doc["amount"] * line["amount"] <= 0):
+        return None
+    gap = min(abs((day(line["date"]) - d).days) for d in doc["dates"])
+    if gap > 7 or rate_record is None:
+        return None
+    rate, rate_source = rate_record
+    expected = abs(doc["amount"]) / rate
+    fee = re.search(r"\bLESS (\d+\.\d{2}) FEE\b", line["description"].upper())
+    gross = abs(line["amount"]) + (money(fee[1]) if fee and line["amount"] > 0 else Decimal("0"))
+    if abs(gross - expected) > expected * FX_SPREAD_LIMIT:
+        return None
+    return {**doc, "kind": "fx-difference", "evidence": [*doc["evidence"], rate_source]}
+
+
 def match_bank_lines(lines, documents):
     """Return {bank id: document}, {bank id: reason} without assigning evidence twice."""
     amounts = defaultdict(list)
+    usd = defaultdict(list)
     for doc in documents:
         if doc["currency"] == "GBP" and doc["kind"] not in {"card-spend", "credit-card-receipt"}:
             amounts[doc["amount"]].append(doc)
+        elif doc["currency"] == "USD" and doc["ref"] and doc["kind"] in {"bills", "sales-invoices"}:
+            usd[doc["ref"]].append(doc)
+    rates = {}
+    if usd:
+        path = DATA_DIR / "reference" / "exchange_rates" / "exchange_rates_summary.csv"
+        rates = {r["month"]: (money(r["USD_per_GBP"]), source(path, n, f"{r['month']} USD/GBP {r['USD_per_GBP']}"))
+                 for n, r in csv_rows(path) if r["USD_per_GBP"]}
     proposals, open_lines = {}, {}
     for line in lines:
         bank_day, payee = day(line["date"]), line["description"]
@@ -107,6 +133,12 @@ def match_bank_lines(lines, documents):
             existing = candidates.get(key)
             if existing is None or quality > existing[0]:
                 candidates[key] = quality, doc
+        if not candidates:
+            for ref in refs:
+                for doc in usd[ref]:
+                    period = min(doc["dates"]).isoformat()[:7]
+                    if match := _fx_match(line, doc, rates.get(period)):
+                        candidates[_document_key(doc)] = (True, False, 0, 0), match
         if not candidates:
             open_lines[line["id"]] = "No supporting document with exact GBP amount, similar payee and date within 7 days"
             continue
@@ -134,3 +166,31 @@ def match_bank_lines(lines, documents):
 def reconcile(client_dir=CLIENT_DIR):
     bank = load_bank_lines(client_dir)
     return match_bank_lines(bank, supporting_documents(client_dir))
+
+
+def owner_query_items(bank, documents, queries):
+    """Locate the accountant's existing queries in original bank/statement records."""
+    confirmed, receipt_gaps = {}, []
+    receipts = [doc for doc in documents if doc["kind"] == "credit-card-receipt"]
+    for when, payee, amount, kind, query_source in queries:
+        if kind == "purpose":
+            candidates = [line for line in bank if day(line["date"]) == when and abs(line["amount"]) == amount
+                          and clean_payee(payee) in clean_payee(line["description"])]
+            if len(candidates) == 1:
+                confirmed[candidates[0]["id"]] = query_source
+            continue
+        candidates = [doc for doc in documents if doc["kind"] == "card-spend" and when in doc["dates"]
+                      and doc["amount"] == -amount and name_score(doc["payee"], payee) >= NAME_SCORE]
+        if len(candidates) != 1 or any(doc["amount"] == -amount and when in doc["dates"]
+                                      and name_score(doc["payee"], payee) >= NAME_SCORE for doc in receipts):
+            continue
+        charge = candidates[0]
+        ref = charge["evidence"][0]
+        statement = ref["file"].rsplit("/", 1)[-1].removesuffix(".pdf")
+        receipt_gaps.append({
+            "id": f"lar-card-{statement}-{ref['page']}-{ref['row']}",
+            "date": when.isoformat(), "amount": charge["amount"], "description": charge["payee"],
+            "source_file": ref["file"], "bank_row": None, "statement_evidence": ref,
+            "query_evidence": query_source,
+        })
+    return confirmed, receipt_gaps

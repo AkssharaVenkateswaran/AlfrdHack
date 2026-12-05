@@ -58,6 +58,20 @@ def test_photo_receipt_uses_ocr_row_and_preserves_card_type(monkeypatch):
     assert receipt["evidence"] == [loader.source(path, 5, "TOTAL £94.80")]
 
 
+def test_usd_reference_is_only_matched_within_fx_tolerance():
+    line = {"id": "bank-1", "date": "2026-10-28", "description": "HALFMOON COFFEE BAR LCR-1220 LESS 7.00 FEE",
+            "amount": Decimal("2921.69")}
+    invoice = document("sales-invoices", "Halfmoon Coffee Bar", [date(2026, 9, 28), date(2026, 10, 28)],
+                       Decimal("4000"), [{"file": "invoice.pdf", "row": 21}], "LCR-1220", "USD")
+    matches, unresolved = match_bank_lines([line], [invoice])
+    assert not unresolved
+    assert matches["bank-1"]["kind"] == "fx-difference"
+    assert matches["bank-1"]["evidence"][-1]["file"].endswith("exchange_rates_summary.csv")
+    for bad_line in ({**line, "amount": Decimal("2400")}, {**line, "description": "HALFMOON COFFEE BAR LCR-9999"},
+                     {**line, "date": "2026-11-05"}, {**line, "amount": Decimal("-2921.69")}):
+        assert not match_bank_lines([bad_line], [invoice])[0]
+
+
 def test_guesser_falls_back_and_rejects_unavailable_sources(monkeypatch):
     line = {"id": "bank-2", "date": "2026-07-03", "description": "Card 1234 Volt and Co", "amount": Decimal("-30")}
     earlier = {**line, "id": "bank-1", "date": "2026-06-10", "source_file": "bank.csv", "bank_row": 2}
@@ -76,6 +90,10 @@ def test_guesser_falls_back_and_rejects_unavailable_sources(monkeypatch):
 def test_pipeline_saves_all_open_items_and_drafts_top_five(tmp_path, monkeypatch):
     monkeypatch.setattr(db, "DB_PATH", tmp_path / "gap-analysis.db")
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    prior_fx = next(l for l in load_bank_lines(loader.CLIENT_DIR) if "MGC-2026-0815" in l["description"])
+    db.init_db()
+    db.upsert_item({"id": prior_fx["id"], "amount": prior_fx["amount"], "rank": 1,
+                    "evidence_json": [guesser.bank_evidence(prior_fx)]})
     items = pipeline.run_gap_analysis()
     assert [item["rank"] for item in items] == [1, 2, 3, 4, 5]
     saved = db.list_items("open")
@@ -84,10 +102,17 @@ def test_pipeline_saves_all_open_items_and_drafts_top_five(tmp_path, monkeypatch
     assert any(item["payee"] == "CASH WITHDRAWAL ATM BRIXTON" for item in saved)
     assert any(item["payee"] == "CARD 1234 LONDON DIRECT ONLINE" for item in saved)
     assert all(item["evidence"][0]["file"] == item["source_file"]
-               and item["evidence"][0]["row"] == item["bank_row"] for item in saved)
+               and item["evidence"][0]["row"] > 0
+               and (item["evidence"][0]["row"] == item["bank_row"] or item["evidence"][0]["page"] > 0)
+               for item in saved)
+    assert {item["amount"] for item in items} == {Decimal(str(x)) for x in ("-300", "-84", "-144", "-126", "-92.40")}
+    assert sum(item["bank_row"] is None for item in items) == 3
+    assert db.get_item(prior_fx["id"])["status"] == "held"
+    assert db.get_item(prior_fx["id"])["rank"] is None
     monkeypatch.setattr(drafter, "openai_json", lambda *_: {"questions": ["missing facts"]})
     chaser = pipeline.draft_chaser(saved)
     assert sum(line[:2].endswith(".") for line in chaser.splitlines()) == 5
+    assert chaser.count("Could you send the receipt?") == 3
     for item in items:
         assert item["payee"] in chaser
         assert f"£{abs(item['amount']):,.2f}" in chaser

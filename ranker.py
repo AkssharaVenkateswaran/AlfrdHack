@@ -3,8 +3,10 @@
 from decimal import Decimal
 
 
-def rank_items(items, limit=5):
+def rank_items(items, limit=5, priorities=None):
+    priorities = priorities or {}
     ordered = sorted(items, key=lambda item: (
+        priorities.get(item["id"], 2),
         -abs(item["amount"]) * (Decimal("0.5") + item["confidence"] / 2),
         -abs(item["amount"]), item["date"], item["id"],
     ))
