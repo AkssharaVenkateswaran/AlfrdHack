@@ -88,6 +88,40 @@ def test_receipt_gaps_come_from_statement_not_query_list():
     assert len(gaps) == 1
     assert gaps[0]["statement_evidence"] == unsupported["evidence"][0]
     assert gaps[0]["amount"] == Decimal("-32.10")
+    assert (gaps[0]["page"], gaps[0]["line"]) == (1, 4)
+
+
+def test_card_statement_rows_record_page_and_line():
+    path = loader.CLIENT_DIR / "card" / "Thameside_Card_2026-11-20.pdf"
+    spends = [d for d in loader.pdf_documents(path, "card") if d["kind"] == "card-spend"]
+    royal = next(d for d in spends if d["amount"] == Decimal("-285.00"))
+    assert (royal["evidence"][0]["page"], royal["evidence"][0]["line"]) == (1, 35)
+    assert loader.location(royal["evidence"][0]).endswith("Thameside_Card_2026-11-20.pdf, page 1, line 35")
+
+
+def test_guesser_uses_payee_profile_and_past_receipts(monkeypatch):
+    monkeypatch.setattr(guesser, "openai_json", lambda *_: None)
+    profile = [{"file": "PROFILE.md", "row": 21, "line": 21, "text": "2. **Online shop (Stripe):** bean bags"},
+               {"file": "PROFILE.md", "row": 22, "line": 22, "text": "3. **Market stall (TillPoint + cash tin)**"}]
+    statement = {"file": "card.pdf", "row": 35, "page": 1, "line": 35, "text": "20/11/2026 ROYAL MAIL ONLINE £285.00"}
+    royal = {"id": "card-1", "date": "2026-11-20", "description": "ROYAL MAIL ONLINE", "amount": Decimal("-285"),
+             "statement_evidence": statement}
+    atm = {"id": "bank-1", "date": "2026-11-14", "description": "CASH WITHDRAWAL ATM BRIXTON",
+           "amount": Decimal("-300"), "source_file": "bank.csv", "bank_row": 31}
+    item = {"file": "receipt.pdf", "row": 10, "page": 1, "line": 10,
+            "text": "Online Shop Parcel Labels 0% £156.00 £0.00 £156.00"}
+    receipt = {**document("credit-card-receipt", "Royal Mail Online RECEIPT", [date(2026, 6, 12)],
+                          Decimal("-156"), [{"file": "receipt.pdf", "row": 13, "page": 1}], "CD-0009"),
+               "details": [item]}
+    guesses = guesser.guess_items([royal, atm], [], [receipt], profile)
+    assert guesses["card-1"]["guess"].startswith("postage for customer orders")
+    assert guesses["card-1"]["sources"] == [profile[0], item]
+    assert guesses["bank-1"] == {"guess": "cash withdrawal, ask what it was used for", "confidence": "low",
+                                 "sources": [profile[1]]}
+    monkeypatch.setattr(guesser, "openai_json", lambda *_: {
+        "guesses": [{"id": "card-1", "guess": "a business card purchase", "confidence": "low", "source_ids": [0]}],
+    })
+    assert guesser.guess_items([royal], [], [receipt], profile)["card-1"]["guess"].startswith("postage")
 
 
 def test_guesser_falls_back_and_rejects_unavailable_sources(monkeypatch):
@@ -131,6 +165,11 @@ def test_pipeline_saves_all_open_items_and_drafts_top_five(tmp_path, monkeypatch
                and (item["evidence"][0]["row"] == item["bank_row"] or item["evidence"][0]["page"] > 0)
                for item in saved)
     assert any(item["bank_row"] is None for item in items)
+    assert all(item["source_page"] and item["source_line"] for item in saved if item["bank_row"] is None)
+    assert all(item["guess"] != "a business card purchase" for item in saved)
+    royal = [item for item in saved if item["payee"] == "ROYAL MAIL ONLINE"]
+    assert royal and all(item["guess"].startswith("postage for customer orders") and "PROFILE.md" in item["guess_source"]
+                         for item in royal)
     assert all("query-lists" not in evidence["file"] for item in saved for evidence in item["evidence"])
     assert db.get_item(prior_fx["id"])["status"] == "held"
     assert db.get_item(prior_fx["id"])["rank"] is None

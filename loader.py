@@ -45,6 +45,26 @@ def source(path: Path, row: int, text: str, **location) -> dict:
             "row": row, "text": text, **location}
 
 
+def location(src: dict) -> str:
+    """Human-readable place in a source file: page and line for PDFs, tab and row for sheets."""
+    if src.get("page") is not None:
+        return f"{src['file']}, page {src['page']}, line {src.get('line', src.get('row'))}"
+    if src.get("sheet"):
+        return f"{src['file']}, tab {src['sheet']}, row {src['row']}"
+    if src.get("line") is not None:
+        return f"{src['file']}, line {src['line']}"
+    return f"{src['file']}, row {src['row']}"
+
+
+def load_profile(client_dir: Path = CLIENT_DIR) -> list[dict]:
+    path = client_dir / "PROFILE.md"
+    if not path.exists():
+        return []
+    return [source(path, n, text.strip(), line=n)
+            for n, text in enumerate(path.read_text(encoding="utf-8").splitlines(), 1)
+            if text.strip() and not text.startswith("#")]
+
+
 def csv_rows(path: Path, encoding: str = "utf-8-sig"):
     with path.open(encoding=encoding, newline="") as f:
         yield from enumerate(csv.DictReader(f), 2)
@@ -75,7 +95,7 @@ def document(kind, payee, dates, amount, evidence, ref=None, currency="GBP"):
 
 def pdf_rows(path):
     with pdfplumber.open(path) as pdf:
-        return [source(path, n, text, page=p)
+        return [source(path, n, text, page=p, line=n)
                 for p, page in enumerate(pdf.pages, 1)
                 for n, text in enumerate((page.extract_text() or "").splitlines(), 1)]
 
@@ -94,11 +114,17 @@ def pdf_documents(path, kind):
             payee = lines[lines.index("BILL TO PAYMENT DETAILS") + 1].split(" Bank:")[0]
         elif kind == "receipts" and any("Paid By Card ending 5678" in line for line in lines):
             kind = "credit-card-receipt"
+        header = next((i for i, line in enumerate(lines) if line.startswith("Item VAT Rate")), None)
+        details = []
+        if header is not None:
+            details = [r for r in rows[header + 1:] if re.search(rf"{MONEY}$", r["text"])]
+            details = details[:next((i for i, r in enumerate(details) if r["text"].startswith("Net ")), len(details))]
         for row in rows:
             m = re.fullmatch(rf"(?:Total Payable|Total Due|Paid) ({MONEY})", row["text"])
             if m and dates:
-                yield document(kind, payee, dates, money(m[1]) * (1 if kind == "sales-invoices" else -1),
+                doc = document(kind, payee, dates, money(m[1]) * (1 if kind == "sales-invoices" else -1),
                                [row], ref, "USD" if "$" in m[1] else "GBP")
+                yield {**doc, "details": details}
                 return
     elif kind == "remittances" and dates:
         combined = next((r for r in rows if "Total Sent:" in r["text"]), None)

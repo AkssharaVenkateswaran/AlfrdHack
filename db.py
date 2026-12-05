@@ -26,6 +26,8 @@ CREATE TABLE IF NOT EXISTS items (
     id            TEXT PRIMARY KEY,
     bank_row      INTEGER,
     source_file   TEXT,
+    source_page   INTEGER,
+    source_line   INTEGER,
     amount        DECIMAL NOT NULL,
     payee         TEXT,
     date          TEXT,
@@ -68,7 +70,7 @@ CREATE TABLE IF NOT EXISTS events (
 """
 
 ITEM_COLUMNS = (
-    "id", "bank_row", "source_file", "amount", "payee", "date", "question", "guess",
+    "id", "bank_row", "source_file", "source_page", "source_line", "amount", "payee", "date", "question", "guess",
     "guess_source", "confidence", "rank", "status", "reason", "evidence_json",
 )
 
@@ -97,6 +99,10 @@ def init_db(path: Path | str | None = None) -> None:
         columns = {row["name"] for row in conn.execute("PRAGMA table_info(events)")}
         if "reason" not in columns:
             conn.execute("ALTER TABLE events ADD COLUMN reason TEXT")
+        item_columns = {row["name"] for row in conn.execute("PRAGMA table_info(items)")}
+        for column in ("source_page", "source_line"):
+            if column not in item_columns:
+                conn.execute(f"ALTER TABLE items ADD COLUMN {column} INTEGER")
 
 
 def upsert_item(item: dict, conn: sqlite3.Connection | None = None) -> None:

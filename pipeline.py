@@ -5,7 +5,7 @@ from __future__ import annotations
 import db
 from drafter import draft_chaser as draft_chaser
 from guesser import CONFIDENCE, bank_evidence, guess_items
-from loader import CLIENT_DIR, WORKED_DIR, load_bank_lines
+from loader import CLIENT_DIR, WORKED_DIR, load_bank_lines, load_profile, location
 from matcher import match_bank_lines, match_card_receipts, supporting_documents
 from ranker import rank_items
 
@@ -38,7 +38,7 @@ def run_gap_analysis(limit: int = 5) -> list[dict]:
                         "evidence_json": [*previous["evidence"][:1], *match["evidence"]]})
     unresolved = [line for line in bank if line["id"] in open_lines and line["id"] not in reviewed]
     unresolved.extend(line for line in receipt_gaps if line["id"] not in reviewed)
-    guesses = guess_items(unresolved, [*load_bank_lines(WORKED_DIR), *bank], docs)
+    guesses = guess_items(unresolved, [*load_bank_lines(WORKED_DIR), *bank], docs, load_profile(CLIENT_DIR))
     items = []
     priorities = {}
     for line in unresolved:
@@ -53,19 +53,17 @@ def run_gap_analysis(limit: int = 5) -> list[dict]:
             priorities[item_id] = 1
             reason = "Missing receipt for card statement charge"
             question = f"Could you send the receipt for £{abs(line['amount']):,.2f} on {line['date']} ({line['description']})?"
-            if answer["guess"] == "unknown":
-                answer = {"guess": "a business card purchase", "confidence": "low"}
-                evidence = [statement]
         else:
             reason = open_lines[item_id]
             if line["type"] in {"CPT", "DEB"} and line["amount"] < 0:
                 priorities[item_id] = 0
         items.append({
             "id": item_id, "bank_row": line["bank_row"], "source_file": line["source_file"],
+            "source_page": line.get("page"), "source_line": line.get("line"),
             "amount": line["amount"], "payee": line["description"], "date": line["date"],
             "question": question,
             "guess": answer["guess"],
-            "guess_source": "; ".join(f"{src['file']}:{src['row']}" for src in evidence) or None,
+            "guess_source": "; ".join(location(src) for src in evidence) or None,
             "confidence": CONFIDENCE[answer["confidence"]], "status": "open",
             "reason": reason,
             "evidence_json": [original, *(e for e in evidence if e != original)],

@@ -183,7 +183,8 @@ def match_card_receipts(documents, months):
         charges.append({
             "id": f"lar-card-{statement}-{ref['page']}-{ref['row']}",
             "date": when, "amount": charge["amount"], "description": charge["payee"],
-            "source_file": ref["file"], "bank_row": None, "statement_evidence": ref,
+            "source_file": ref["file"], "bank_row": None, "page": ref.get("page"),
+            "line": ref.get("line", ref["row"]), "statement_evidence": ref,
         })
     matches, open_lines = match_bank_lines(charges, receipts)
     return matches, [line for line in charges if line["id"] in open_lines]
