@@ -27,17 +27,37 @@ _TTS_CACHE: dict[tuple[str, str], bytes] = {}
 _LAST_ERROR: str | None = None
 
 
+def _find_secret_key(mapping, target: str = "elevenlabs_api_key") -> str:
+    """Recursively look up ``target`` (case-insensitive) in a dict-like st.secrets object."""
+    try:
+        items = mapping.items()
+    except Exception:  # noqa: BLE001
+        return ""
+    for k, v in items:
+        if str(k).strip().lower() == target and isinstance(v, str) and v.strip():
+            return v.strip()
+        if hasattr(v, "items"):
+            found = _find_secret_key(v, target)
+            if found:
+                return found
+    return ""
+
+
 def get_api_key() -> str:
     """Return ELEVENLABS_API_KEY from the environment or st.secrets, or '' if unset."""
-    key = os.environ.get("ELEVENLABS_API_KEY", "").strip()
-    if key:
-        return key
+    for name in ("ELEVENLABS_API_KEY", "elevenlabs_api_key"):
+        key = os.environ.get(name, "").strip()
+        if key:
+            return key
     try:
         import streamlit as st
 
-        secret = st.secrets.get("ELEVENLABS_API_KEY", "")
-        if secret:
-            return str(secret).strip()
+        direct = st.secrets.get("ELEVENLABS_API_KEY", "")
+        if isinstance(direct, str) and direct.strip():
+            return direct.strip()
+        found = _find_secret_key(st.secrets)
+        if found:
+            return found
     except Exception:  # noqa: BLE001
         pass
     return ""
