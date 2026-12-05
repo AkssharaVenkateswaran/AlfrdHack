@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import csv
+import html
+import re
 from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
@@ -27,12 +29,15 @@ SAMPLE_ITEMS = [
     ])
 ]
 
-st.set_page_config(page_title="Callback", layout="wide")
-st.markdown("""<style>
-html, body, [class*="css"], p, li, label, .stMarkdown, .stTextArea textarea {font-size: 1.25rem !important;}
-h1 {font-size: 2.4rem !important;}
-.badge {padding: 4px 14px; border-radius: 12px; color: white; font-weight: 700;}
-</style>""", unsafe_allow_html=True)
+st.set_page_config(page_title="Callback", page_icon=":material/call:", layout="wide")
+st.markdown(f"<style>{(ROOT / 'styles.css').read_text(encoding='utf-8')}</style>", unsafe_allow_html=True)
+
+LOCK_SVG = ('<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" '
+            'stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="10.5" width="16" height="10.5" rx="2.5"/>'
+            '<path d="M8 10.5V7.5a4 4 0 0 1 8 0v3"/></svg>')
+LOGO_SVG = ('<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#04201B" stroke-width="2.6" '
+            'stroke-linecap="round" stroke-linejoin="round"><path d="M17 7.5A6.5 6.5 0 1 0 17 16.5"/>'
+            '<path d="M14 12h7M18 9l3 3-3 3"/></svg>')
 
 
 @st.cache_data(show_spinner="Running gap analysis...")
@@ -73,8 +78,15 @@ def level(conf) -> str:
 
 def badge(conf) -> str:
     lv = level(conf)
-    color = {"high": "#1e8e3e", "medium": "#e8a100", "low": "#d93025"}[lv]
-    return f'<span class="badge" style="background:{color}">{lv.upper()} confidence</span>'
+    return f'<span class="pill pill-{lv}">{lv} confidence</span>'
+
+
+def money(amount) -> str:
+    return f"£{abs(Decimal(str(amount))):,.2f}"
+
+
+def esc(value) -> str:
+    return html.escape(str(value))
 
 
 def file_row(path: str, row) -> str | None:
@@ -107,11 +119,44 @@ def save_decision(it: dict, decision: str) -> None:
     st.session_state[f"d-{it['id']}"] = decision
 
 
-STATUS_COLORS = {"cleared": "#1e8e3e", "open": "#80868b", "conflicting": "#e8a100", "held": "#d93025"}
-
-
 def status_badge(status: str) -> str:
-    return f'<span class="badge" style="background:{STATUS_COLORS.get(status, "#80868b")}">{status.upper()}</span>'
+    known = status if status in ("cleared", "open", "conflicting", "held") else "open"
+    return f'<span class="pill pill-{known}">{esc(status)}</span>'
+
+
+ITEM_NUMBERS: dict[str, int] = {}
+
+
+def num_badge(item_id, small: bool = False) -> str:
+    n = ITEM_NUMBERS.get(str(item_id))
+    return f'<span class="num{" sm" if small else ""}">#{n}</span>' if n else ""
+
+
+def number_draft(text: str, numbered: list[dict]) -> str:
+    """Relabel the draft's numbered questions as #N, using each item's card number."""
+    lines = []
+    for line in text.splitlines():
+        m = re.match(r"\s*(\d+)[.)]\s+(.*)", line)
+        if m:
+            n, body = int(m.group(1)), m.group(2)
+            for k, it in enumerate(numbered, 1):
+                if money(it["amount"]) in body and str(it["payee"]).casefold() in body.casefold():
+                    n = k
+                    break
+            line = f"#{n} {body}"
+        lines.append(line)
+    return "\n".join(lines)
+
+
+def page_header(kicker: str, title: str, sub: str = "") -> None:
+    st.markdown(f'<div class="page-kicker">{kicker}</div>', unsafe_allow_html=True)
+    st.title(title, anchor=False)
+    if sub:
+        st.markdown(f'<div class="page-sub">{sub}</div>', unsafe_allow_html=True)
+
+
+def stat(label: str, value: str) -> str:
+    return f'<div class="stat"><div class="label">{label}</div><div class="value">{value}</div></div>'
 
 
 def item_label(it: dict) -> str:
@@ -125,13 +170,14 @@ def show_reply_queue() -> None:
     import rules
 
     db.init_db()
-    st.subheader("From client replies: conflicting and held")
+    st.subheader("From client replies: conflicting and held", anchor=False)
     queue = rules.review_queue()
     if not queue:
         st.info("No conflicting or held items from client replies.")
     for it in queue:
-        with st.container(border=True):
-            st.markdown(f"{status_badge(it['status'])} **{item_label(it)}**", unsafe_allow_html=True)
+        with st.container(border=True, key=f"card-queue-{it['id']}"):
+            st.markdown(f'<div class="card-head">{num_badge(it["id"])} {status_badge(it["status"])} '
+                        f'<span>{esc(item_label(it))}</span></div>', unsafe_allow_html=True)
             if it.get("reason"):
                 st.markdown(f"*{it['reason']}*")
             for ev in it.get("evidence") or []:
@@ -140,7 +186,7 @@ def show_reply_queue() -> None:
                 st.markdown(f"**{who}:** `{ev.get('file')}`{row}: {ev.get('text') or ''}")
             b1, b2, b3, _ = st.columns([1, 1, 1, 4])
             for col, status, label in ((b1, "cleared", "Clear"), (b2, "open", "Reopen"), (b3, "held", "Keep held")):
-                if status != it["status"] and col.button(label, key=f"{status}-{it['id']}"):
+                if status != it["status"] and col.button(label, key=f"{status}-{it['id']}", width="stretch"):
                     rules.resolve_item(it["id"], status, "Fiona", f"Fiona chose {label.lower()} on her review page")
                     st.rerun()
             events = db.list_events(it["id"])
@@ -156,7 +202,8 @@ def show_replies_page() -> None:
     import db
     import rules
 
-    st.title("Replies: what the client told us")
+    page_header("Replies", "What the client told us",
+                "Each claim is matched to an item and checked before any status changes.")
     source = st.radio("Reply", ["Pick a file from data/this-week/larkhall", "Paste text"], horizontal=True)
     if source.startswith("Pick"):
         files = claims.list_reply_files()
@@ -187,27 +234,32 @@ def show_replies_page() -> None:
         st.error(f"**{flag['title']}**: {flag['detail']}.{quote}")
     if any(c.get("extractor") == "fallback" for c in result["claims"] + result["unverified"]):
         st.caption("AI unavailable (no OPENAI_API_KEY): claims were split by the plain-code fallback.")
-    st.subheader("Claims")
+    st.subheader("Claims", anchor=False)
     by_item = {r["item_id"]: r for r in result["items"]}
     if not result["claims"]:
         st.info("No verified claims in this reply.")
-    for c in result["claims"]:
+    for n, c in enumerate(result["claims"]):
         r = by_item.get(c.get("item_id"))
-        with st.container(border=True):
-            label = status_badge(r["status"]) if r else '<span class="badge" style="background:#5f6368">NO ITEM</span>'
+        with st.container(border=True, key=f"card-claim-{n}"):
+            label = status_badge(r["status"]) if r else '<span class="pill pill-none">no item</span>'
             item = db.get_item(r["item_id"]) if r else None
-            st.markdown(f"{label} **{c['type'].replace('_', ' ')}**" + (f" on {item_label(item)}" if item else ""),
+            number = num_badge(r["item_id"]) if r else ""
+            on = f" on {esc(item_label(item))}" if item else ""
+            st.markdown(f'<div class="card-head">{number} {label} <span>{esc(c["type"].replace("_", " "))}{on}</span></div>',
                         unsafe_allow_html=True)
             st.markdown(f"> {c['exact_quote']}")
             if r:
                 st.markdown(f"*{r['reason']}*")
                 if r.get("evidence_only"):
                     st.warning("Found inside a document: evidence only, it did not change the status.")
-    st.subheader("Items")
-    for r in result["items"]:
+    st.subheader("Items", anchor=False)
+    for n, r in enumerate(result["items"]):
         item = db.get_item(r["item_id"]) or r
         warn = " ⚠️" if r.get("warning") else ""
-        st.markdown(f"{status_badge(r['status'])} {item_label(item)}{warn}: {r['reason']}", unsafe_allow_html=True)
+        with st.container(border=True, key=f"card-item-{n}"):
+            st.markdown(f'<div class="card-head">{num_badge(r["item_id"], small=True)} {status_badge(r["status"])} '
+                        f'<span>{esc(item_label(item))}{warn}</span></div>', unsafe_allow_html=True)
+            st.markdown(f'<div class="card-note">{esc(r["reason"])}</div>', unsafe_allow_html=True)
     if result["unverified"]:
         with st.expander(f"{len(result['unverified'])} unverified claim(s) ignored: quote not found word for word"):
             for c in result["unverified"]:
@@ -218,26 +270,29 @@ def show_replies_page() -> None:
     st.caption(f"{len(result['changes'])} status change(s) logged this run.")
 
 
-items, real, error = load_items()
-if not real:
-    st.warning(f"Pipeline unavailable ({error}): showing 5 SAMPLE items.")
-
-page = st.sidebar.radio("Page", ["Tom: this week's chase", "Fiona: needs a person", "Replies"])
-if st.sidebar.button("Refresh data"):
-    load_items.clear()
-    load_draft.clear()
-    st.session_state.pop("draft_text", None)
-    st.rerun()
-
-if page == "Tom: this week's chase":
-    st.title("Callback: we ask with a guess, so clients answer in seconds")
-    for it in items[:5]:
-        with st.container(border=True):
-            c1, c2, c3, c4 = st.columns([1.2, 1, 2.5, 2.5])
-            c1.markdown(f"**Date**<br>{it['date']}", unsafe_allow_html=True)
-            c2.markdown(f"**Amount**<br>£{abs(Decimal(it['amount'])):,.2f}", unsafe_allow_html=True)
-            c3.markdown(f"**Payee**<br>{it['payee']}", unsafe_allow_html=True)
-            c4.markdown(f"**Our guess**<br>{it['guess']}<br>{badge(it['confidence'])}", unsafe_allow_html=True)
+def show_tom_page() -> None:
+    page_header("This week's chase", "We ask with a guess, so clients answer in seconds",
+                "The five bank lines our records can't explain, ranked by money at stake.")
+    chase = items[:5]
+    need_person = [it for it in items if level(it["confidence"]) == "low" or it["guess"] == "unknown"]
+    s1, s2, s3 = st.columns(3)
+    s1.markdown(stat("Items to chase", str(len(chase))), unsafe_allow_html=True)
+    s2.markdown(stat("Money at stake", money(sum((abs(Decimal(str(it["amount"]))) for it in chase), Decimal(0)))),
+                unsafe_allow_html=True)
+    s3.markdown(stat("Need a person", str(len(need_person))), unsafe_allow_html=True)
+    st.write("")
+    for it in chase:
+        with st.container(border=True, key=f"card-tom-{it['id']}"):
+            c0, c1, c2, c3, c4 = st.columns([0.55, 1.2, 1.1, 2.4, 2.6], vertical_alignment="center")
+            c0.markdown(num_badge(it["id"]), unsafe_allow_html=True)
+            c1.markdown(f'<div class="field-label">Date</div><div class="field-value">{esc(it["date"])}</div>',
+                        unsafe_allow_html=True)
+            c2.markdown(f'<div class="field-label">Amount</div><div class="amount">{money(it["amount"])}</div>',
+                        unsafe_allow_html=True)
+            c3.markdown(f'<div class="field-label">Payee</div><div class="field-value">{esc(it["payee"])}</div>',
+                        unsafe_allow_html=True)
+            c4.markdown(f'<div class="field-label">Our guess</div><div class="field-value">{esc(it["guess"])}</div>'
+                        f'<div style="margin-top:6px">{badge(it["confidence"])}</div>', unsafe_allow_html=True)
             with st.expander("Why we think this"):
                 st.markdown(f"**Bank row:** {bank_row_text(it)}")
                 st.markdown(f"**Source file:** `{it['source_file']}`")
@@ -249,12 +304,12 @@ if page == "Tom: this week's chase":
                 if it.get("reason"):
                     st.markdown(f"**Why open:** {it['reason']}")
 
-    st.subheader("Message to the client")
+    st.subheader("Message to the client", anchor=False)
     if "draft_text" not in st.session_state:
-        st.session_state["draft_text"] = load_draft(items[:5], real)
+        st.session_state["draft_text"] = number_draft(load_draft(chase, real), chase)
     draft = st.text_area("Edit before sending", st.session_state["draft_text"], height=320)
     st.session_state["draft_text"] = draft
-    if st.button("Approve and send", type="primary"):
+    if st.button("Approve and send", type="primary", icon=":material/send:"):
         if not draft.strip():
             st.error("The message is empty. Write something before sending.")
         else:
@@ -266,27 +321,33 @@ if page == "Tom: this week's chase":
         st.success(f"Approved and sent at {sent_at}. Saved to {OUTBOX.relative_to(ROOT)}")
         with st.expander("Sent message", expanded=True):
             st.text(sent_text)
-        c1, c2 = st.columns(2)
-        c1.download_button("Download chaser.txt", sent_text, file_name="chaser.txt")
-        c2.link_button("Open in email app", f"mailto:?subject={quote('Quick VAT queries')}&body={quote(sent_text)}")
+        c1, c2, _ = st.columns([1, 1, 2])
+        c1.download_button("Download chaser.txt", sent_text, file_name="chaser.txt", width="stretch")
+        c2.link_button("Open in email app", f"mailto:?subject={quote('Quick VAT queries')}&body={quote(sent_text)}",
+                       width="stretch")
 
-elif page == "Fiona: needs a person":
-    st.title("Fiona: needs a person")
+
+def show_fiona_page() -> None:
+    page_header("Review", "Fiona: needs a person")
+    st.markdown(f'<div class="secure-line">{LOCK_SVG}<span>Every answer is checked against Larkhall\'s records</span></div>',
+                unsafe_allow_html=True)
     review = [it for it in items if level(it["confidence"]) == "low" or it["guess"] == "unknown"]
     if not review:
         st.info("Nothing needs a person right now.")
     for it in review:
-        with st.container(border=True):
+        with st.container(border=True, key=f"card-fiona-{it['id']}"):
+            st.markdown(f'<div class="card-head">{num_badge(it["id"])} <span class="amount">{money(it["amount"])}</span>'
+                        f'<span>{esc(it["payee"])}</span>{badge(it["confidence"])}</div>', unsafe_allow_html=True)
             st.markdown(f"**Bank row:** {bank_row_text(it)}")
             found = it["guess"] if it["guess"] != "unknown" else "No matching document found"
-            st.markdown(f"**What we found:** {found} {badge(it['confidence'])}", unsafe_allow_html=True)
+            st.markdown(f"**What we found:** {found}")
             if it.get("reason"):
                 st.markdown(f"*{it['reason']}*")
             st.markdown(f"**Question for Fiona:** Is it OK to ask the client: \"{it.get('question') or 'what was this for?'}\"")
-            b1, b2, _ = st.columns([1, 1, 6])
-            if b1.button("Approve", key=f"ok-{it['id']}"):
+            b1, b2, _ = st.columns([1, 1, 5])
+            if b1.button("Approve", key=f"ok-{it['id']}", icon=":material/check:", width="stretch"):
                 save_decision(it, "approved")
-            if b2.button("Reject", key=f"no-{it['id']}"):
+            if b2.button("Reject", key=f"no-{it['id']}", icon=":material/close:", width="stretch"):
                 save_decision(it, "rejected")
             decision = st.session_state.get(f"d-{it['id']}")
             if decision == "approved":
@@ -295,5 +356,41 @@ elif page == "Fiona: needs a person":
                 st.error("Rejected: this item will not be chased. Saved to data/outbox/decisions.csv")
     show_reply_queue()
 
-else:
-    show_replies_page()
+
+items, real, error = load_items()
+ITEM_NUMBERS.update({str(it["id"]): n for n, it in enumerate(items, 1)})
+
+PAGES = {
+    "tom": st.Page(show_tom_page, title="Tom: this week's chase", icon=":material/outgoing_mail:",
+                   default=True),
+    "replies": st.Page(show_replies_page, title="Replies", icon=":material/forum:", url_path="replies"),
+    "fiona": st.Page(show_fiona_page, title="Fiona: needs a person", icon=":material/person_search:",
+                     url_path="fiona"),
+}
+current = st.navigation(list(PAGES.values()), position="hidden")
+
+with st.sidebar:
+    st.markdown(f'<div class="brand"><div class="brand-mark">{LOGO_SVG}</div>'
+                '<div><div class="brand-name">Callback</div><div class="brand-sub">Keane &amp; Keith · Larkhall</div>'
+                '</div></div><div class="nav-label">Workspace</div>', unsafe_allow_html=True)
+    for name, page in PAGES.items():
+        active = page.url_path == current.url_path
+        with st.container(key="nav-active" if active else f"nav-{name}"):
+            st.page_link(page, width="stretch")
+    with st.container(key="sidebar-actions"):
+        a1, a2 = st.columns(2)
+        if a1.button("Load demo", icon=":material/play_arrow:", width="stretch"):
+            load_items.clear()
+            load_draft.clear()
+            st.session_state.pop("draft_text", None)
+            st.rerun()
+        if a2.button("Reset", icon=":material/restart_alt:", width="stretch"):
+            load_items.clear()
+            load_draft.clear()
+            st.session_state.clear()
+            st.rerun()
+        st.markdown('<div class="sidebar-foot">Open quarter: Sep to Nov 2026</div>', unsafe_allow_html=True)
+
+if not real:
+    st.warning(f"Pipeline unavailable ({error}): showing 5 SAMPLE items.")
+current.run()

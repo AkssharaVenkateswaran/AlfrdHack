@@ -1,0 +1,22 @@
+[theme]
+base = "dark"
+primaryColor = "#2EE6C5"
+backgroundColor = "#0A0F0E"
+secondaryBackgroundColor = "#111918"
+textColor = "#E6EEEC"
+linkColor = "#2EE6C5"
+borderColor = "#1D3330"
+font = "Inter:https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap"
+headingFont = "Inter:https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap"
+headingFontWeights = [800, 700, 700]
+baseFontSize = 17
+baseRadius = "12px"
+showWidgetBorder = true
+
+[theme.sidebar]
+backgroundColor = "#0C1312"
+secondaryBackgroundColor = "#111918"
+borderColor = "#1D3330"
+
+[client]
+toolbarMode = "minimal"
