@@ -24,7 +24,7 @@ SAMPLE_ITEMS = [
         ("2026-11-14", "-300.00", "SAMPLE: CASH WITHDRAWAL ATM", "unknown", "0.3"),
         ("2026-11-11", "-144.00", "SAMPLE: BANNER PRINT", "marketing materials", "0.6"),
         ("2026-10-07", "-126.00", "SAMPLE: BARISTA SUPPLY", "coffee stock", "0.9"),
-        ("2026-10-03", "-84.00", "SAMPLE: ONLINE STORE", "a business card purchase", "0.3"),
+        ("2026-10-03", "-84.00", "SAMPLE: ONLINE STORE", "unknown", "0.3"),
         ("2026-11-18", "-92.40", "SAMPLE: PRINT HUB", "printing", "0.6"),
     ])
 ]
@@ -104,8 +104,23 @@ def file_row(path: str, row) -> str | None:
     return None
 
 
+def where(ev: dict) -> str:
+    if ev.get("page") is not None:
+        return f"page {ev['page']}, line {ev.get('line', ev.get('row'))}"
+    if ev.get("sheet"):
+        return f"tab {ev['sheet']}, row {ev.get('row')}"
+    if ev.get("line") is not None:
+        return f"line {ev['line']}"
+    return f"row {ev.get('row')}" if ev.get("row") else ""
+
+
+def source_label(it: dict) -> str:
+    return "Statement line" if it.get("source_page") is not None else "Bank row"
+
+
 def bank_row_text(it: dict) -> str:
-    return f"{it['source_file']} row {it['bank_row']}: {it['date']} | {it['payee']} | £{Decimal(it['amount']):,.2f}"
+    place = where({"page": it.get("source_page"), "line": it.get("source_line"), "row": it.get("bank_row")})
+    return f"{it['source_file']} {place}: {it['date']} | {it['payee']} | £{Decimal(it['amount']):,.2f}"
 
 
 def save_decision(it: dict, decision: str) -> None:
@@ -182,7 +197,7 @@ def show_reply_queue() -> None:
                 st.markdown(f"*{it['reason']}*")
             for ev in it.get("evidence") or []:
                 who = "Client reply" if ev.get("source") == "client reply" else "Record"
-                row = f" row {ev['row']}" if ev.get("row") else ""
+                row = f" {where(ev)}" if where(ev) else ""
                 st.markdown(f"**{who}:** `{ev.get('file')}`{row}: {ev.get('text') or ''}")
             b1, b2, b3, _ = st.columns([1, 1, 1, 4])
             for col, status, label in ((b1, "cleared", "Clear"), (b2, "open", "Reopen"), (b3, "held", "Keep held")):
@@ -294,13 +309,13 @@ def show_tom_page() -> None:
             c4.markdown(f'<div class="field-label">Our guess</div><div class="field-value">{esc(it["guess"])}</div>'
                         f'<div style="margin-top:6px">{badge(it["confidence"])}</div>', unsafe_allow_html=True)
             with st.expander("Why we think this"):
-                st.markdown(f"**Bank row:** {bank_row_text(it)}")
+                st.markdown(f"**{source_label(it)}:** {bank_row_text(it)}")
                 st.markdown(f"**Source file:** `{it['source_file']}`")
                 match = file_row(it["source_file"], it["bank_row"])
                 if match:
                     st.markdown(f"**Matching row from file:** {match}")
                 for ev in (it.get("evidence_json") or [])[1:]:
-                    st.markdown(f"**Evidence:** `{ev.get('file')}` row {ev.get('row')}: {ev.get('text', '')}")
+                    st.markdown(f"**Evidence:** `{ev.get('file')}` {where(ev)}: {ev.get('text', '')}")
                 if it.get("reason"):
                     st.markdown(f"**Why open:** {it['reason']}")
 
@@ -338,7 +353,7 @@ def show_fiona_page() -> None:
         with st.container(border=True, key=f"card-fiona-{it['id']}"):
             st.markdown(f'<div class="card-head">{num_badge(it["id"])} <span class="amount">{money(it["amount"])}</span>'
                         f'<span>{esc(it["payee"])}</span>{badge(it["confidence"])}</div>', unsafe_allow_html=True)
-            st.markdown(f"**Bank row:** {bank_row_text(it)}")
+            st.markdown(f"**{source_label(it)}:** {bank_row_text(it)}")
             found = it["guess"] if it["guess"] != "unknown" else "No matching document found"
             st.markdown(f"**What we found:** {found}")
             if it.get("reason"):

@@ -38,7 +38,8 @@ Finds the bank lines in the open quarter (Sep to Nov 2026) that the data cannot 
 
 - `loader.py` reads the bank, card, bills, receipts, sales invoices, Stripe, till, payroll, loan, insurance and remittance files, and keeps the source file and row for every record.
 - `matcher.py` pairs each bank row with a document by exact Decimal amount, fuzzy payee (RapidFuzz) and a 7-day date window. Stripe payouts are checked net of refunds and fees. USD payments within 5% of the HMRC rate count as FX differences. Anything left becomes an `open` item in `db.py`.
-- `guesser.py` uses OpenAI (`OPENAI_API_KEY`) when it is set and otherwise a rule-based guess from the payee. Each guess cites its files and rows, or says `unknown`.
+- `guesser.py` guesses the real purpose from the payee name, `PROFILE.md` and similar past payments (earlier receipts, card statement lines and bank rows), e.g. Royal Mail -> postage for customer orders, ATM -> cash withdrawal, ask what it was used for. It uses OpenAI (`OPENAI_API_KEY`) when set and otherwise plain rules. Each guess cites the profile lines and past rows it used, or says `unknown`.
+- Card statement charges keep their PDF page and line (`source_page`, `source_line`).
 - `ranker.py` ranks by money at stake, with a penalty for low confidence. Unexplained cash and debit-card spends rank first.
 - `drafter.py` writes one message asking Maya to reply "yes" or correct each guess.
 

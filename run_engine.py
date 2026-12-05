@@ -10,7 +10,7 @@ from decimal import Decimal
 from openpyxl import load_workbook
 
 import pipeline
-from loader import WORKED_DIR, day, load_bank_lines, money
+from loader import WORKED_DIR, day, load_bank_lines, location, money
 from matcher import match_bank_lines, supporting_documents
 
 
@@ -80,10 +80,7 @@ def main():
     for item in items:
         print(f"{item['rank']}. {item['date']} GBP {item['amount']:,.2f} {item['payee']} — {item['guess']}")
         for evidence in item["evidence_json"]:
-            location = f", page {evidence['page']}" if "page" in evidence else ""
-            if "sheet" in evidence:
-                location += f", tab {evidence['sheet']}"
-            print(f"   {evidence['file']}{location}, row {evidence['row']}")
+            print(f"   {location(evidence)}")
     print("\n" + pipeline.draft_chaser(items))
 
 
