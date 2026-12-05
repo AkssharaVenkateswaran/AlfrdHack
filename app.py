@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import hashlib
 import html
 import re
 from datetime import datetime
@@ -11,6 +12,8 @@ from pathlib import Path
 from urllib.parse import quote
 
 import streamlit as st
+
+import voice
 
 ROOT = Path(__file__).parent
 OUTBOX = ROOT / "data" / "outbox" / "chaser.txt"
@@ -189,6 +192,7 @@ def show_reply_queue() -> None:
     queue = rules.review_queue()
     if not queue:
         st.info("No conflicting or held items from client replies.")
+    voice_enabled = voice.is_configured()
     for it in queue:
         with st.container(border=True, key=f"card-queue-{it['id']}"):
             st.markdown(f'<div class="card-head">{num_badge(it["id"])} {status_badge(it["status"])} '
@@ -199,11 +203,25 @@ def show_reply_queue() -> None:
                 who = "Client reply" if ev.get("source") == "client reply" else "Record"
                 row = f" {where(ev)}" if where(ev) else ""
                 st.markdown(f"**{who}:** `{ev.get('file')}`{row}: {ev.get('text') or ''}")
-            b1, b2, b3, _ = st.columns([1, 1, 1, 4])
+            if voice_enabled:
+                b1, b2, b3, b4, _ = st.columns([1, 1, 1, 1.3, 2.7])
+            else:
+                b1, b2, b3, _ = st.columns([1, 1, 1, 4])
+                b4 = None
             for col, status, label in ((b1, "cleared", "Clear"), (b2, "open", "Reopen"), (b3, "held", "Keep held")):
                 if status != it["status"] and col.button(label, key=f"{status}-{it['id']}", width="stretch"):
                     rules.resolve_item(it["id"], status, "Fiona", f"Fiona chose {label.lower()} on her review page")
                     st.rerun()
+            if b4 is not None and b4.button("Read aloud", key=f"speak-{it['id']}",
+                                            icon=":material/volume_up:", width="stretch"):
+                with st.spinner("Generating audio..."):
+                    audio_bytes = voice.speak(voice.fiona_speech_text(it))
+                if audio_bytes:
+                    st.session_state[f"audio-{it['id']}"] = audio_bytes
+                else:
+                    st.warning("Sorry, we couldn't read this item aloud right now.")
+            if voice_enabled and st.session_state.get(f"audio-{it['id']}"):
+                st.audio(st.session_state[f"audio-{it['id']}"], format="audio/mpeg")
             events = db.list_events(it["id"])
             if events:
                 with st.expander("History"):
@@ -219,7 +237,11 @@ def show_replies_page() -> None:
 
     page_header("Replies", "What the client told us",
                 "Each claim is matched to an item and checked before any status changes.")
-    source = st.radio("Reply", ["Pick a file from data/this-week/larkhall", "Paste text"], horizontal=True)
+    voice_enabled = voice.is_configured()
+    sources = ["Pick a file from data/this-week/larkhall", "Paste text"]
+    if voice_enabled:
+        sources.append("Voice note")
+    source = st.radio("Reply", sources, horizontal=True)
     if source.startswith("Pick"):
         files = claims.list_reply_files()
         if not files:
@@ -227,6 +249,26 @@ def show_replies_page() -> None:
             return
         path = st.selectbox("Reply file", files, format_func=lambda p: str(p.relative_to(claims.REPLY_DIR)))
         message = claims.load_reply(path)
+    elif source == "Voice note":
+        u_col, r_col = st.columns(2)
+        uploaded = u_col.file_uploader("Upload an audio file", type=["mp3", "m4a", "wav", "ogg"],
+                                       key="voice_upload")
+        recorded = r_col.audio_input("Record a voice note", key="voice_record")
+        audio_input = recorded if recorded is not None else uploaded
+        if audio_input is not None:
+            audio_bytes = audio_input.getvalue()
+            audio_name = getattr(audio_input, "name", None) or "recording.wav"
+            digest = hashlib.sha1(audio_bytes).hexdigest()
+            if st.session_state.get("voice_audio_hash") != digest:
+                with st.spinner("Transcribing voice note..."):
+                    heard = voice.transcribe(audio_bytes, filename=audio_name)
+                st.session_state["voice_audio_hash"] = digest
+                st.session_state["voice_transcript"] = heard
+        transcript = st.text_area("What we heard", key="voice_transcript", height=160)
+        sender = st.text_input("From (email or name)", "maya@larkhallcoffee.test", key="voice_sender")
+        if not transcript.strip():
+            return
+        message = claims.message_from_text(transcript, sender, channel="voice")
     else:
         text = st.text_area("Paste the reply (plain text, WhatsApp lines or a full email with headers)", height=200)
         sender = st.text_input("From (email or name)", "maya@larkhallcoffee.test")
