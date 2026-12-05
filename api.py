@@ -6,7 +6,6 @@ from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 
-import claims
 import db
 import pipeline
 import rules
@@ -58,7 +57,6 @@ def set_status(item_id: str, change: StatusChange) -> dict:
 @app.post("/messages/{message_id}/process")
 def process_message(message_id: str) -> dict:
     try:
-        extracted = claims.extract_claims(message_id)
+        return rules.process_reply(message_id)
     except KeyError as e:
         raise HTTPException(404, str(e))
-    return {"claims": extracted, "changes": rules.process_reply(message_id)}

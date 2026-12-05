@@ -107,11 +107,122 @@ def save_decision(it: dict, decision: str) -> None:
     st.session_state[f"d-{it['id']}"] = decision
 
 
+STATUS_COLORS = {"cleared": "#1e8e3e", "open": "#80868b", "conflicting": "#e8a100", "held": "#d93025"}
+
+
+def status_badge(status: str) -> str:
+    return f'<span class="badge" style="background:{STATUS_COLORS.get(status, "#80868b")}">{status.upper()}</span>'
+
+
+def item_label(it: dict) -> str:
+    if str(it.get("id", it.get("item_id", ""))).startswith("flag-"):
+        return it.get("question") or it.get("reason") or "Flag"
+    return f"{it.get('date')} | {it.get('payee')} | £{abs(Decimal(str(it.get('amount')))):,.2f}"
+
+
+def show_reply_queue() -> None:
+    import db
+    import rules
+
+    db.init_db()
+    st.subheader("From client replies: conflicting and held")
+    queue = rules.review_queue()
+    if not queue:
+        st.info("No conflicting or held items from client replies.")
+    for it in queue:
+        with st.container(border=True):
+            st.markdown(f"{status_badge(it['status'])} **{item_label(it)}**", unsafe_allow_html=True)
+            if it.get("reason"):
+                st.markdown(f"*{it['reason']}*")
+            for ev in it.get("evidence") or []:
+                who = "Client reply" if ev.get("source") == "client reply" else "Record"
+                row = f" row {ev['row']}" if ev.get("row") else ""
+                st.markdown(f"**{who}:** `{ev.get('file')}`{row}: {ev.get('text') or ''}")
+            b1, b2, b3, _ = st.columns([1, 1, 1, 4])
+            for col, status, label in ((b1, "cleared", "Clear"), (b2, "open", "Reopen"), (b3, "held", "Keep held")):
+                if status != it["status"] and col.button(label, key=f"{status}-{it['id']}"):
+                    rules.resolve_item(it["id"], status, "Fiona", f"Fiona chose {label.lower()} on her review page")
+                    st.rerun()
+            events = db.list_events(it["id"])
+            if events:
+                with st.expander("History"):
+                    for ev in events:
+                        st.markdown(f"{ev['time']}: {ev['old_status']} → {ev['new_status']} by {ev['actor']}"
+                                    f" ({ev.get('reason') or 'no reason'})")
+
+
+def show_replies_page() -> None:
+    import claims
+    import db
+    import rules
+
+    st.title("Replies: what the client told us")
+    source = st.radio("Reply", ["Pick a file from data/this-week/larkhall", "Paste text"], horizontal=True)
+    if source.startswith("Pick"):
+        files = claims.list_reply_files()
+        if not files:
+            st.info("No reply files in data/this-week/larkhall.")
+            return
+        path = st.selectbox("Reply file", files, format_func=lambda p: str(p.relative_to(claims.REPLY_DIR)))
+        message = claims.load_reply(path)
+    else:
+        text = st.text_area("Paste the reply (plain text, WhatsApp lines or a full email with headers)", height=200)
+        sender = st.text_input("From (email or name)", "maya@larkhallcoffee.test")
+        if not text.strip():
+            return
+        message = claims.message_from_text(text, sender)
+    with st.expander("Original message"):
+        skipped = message.get("skipped_history")
+        st.caption(f"From {message.get('sender') or 'unknown'} via {message['channel']}"
+                   + (f"; {skipped} earlier chat lines skipped as duplicates" if skipped else ""))
+        st.text(message["raw_text"] or "(no new text)")
+    if st.button("Process reply", type="primary"):
+        st.session_state["reply_result"] = rules.process_reply(message)
+    result = st.session_state.get("reply_result")
+    if not result or result["message"]["id"] != message["id"]:
+        return
+    st.markdown(f"### {result['summary']}")
+    for flag in result["flags"]:
+        quote = f' "{flag["quote"]}"' if flag.get("quote") else ""
+        st.error(f"**{flag['title']}**: {flag['detail']}.{quote}")
+    if any(c.get("extractor") == "fallback" for c in result["claims"] + result["unverified"]):
+        st.caption("AI unavailable (no OPENAI_API_KEY): claims were split by the plain-code fallback.")
+    st.subheader("Claims")
+    by_item = {r["item_id"]: r for r in result["items"]}
+    if not result["claims"]:
+        st.info("No verified claims in this reply.")
+    for c in result["claims"]:
+        r = by_item.get(c.get("item_id"))
+        with st.container(border=True):
+            label = status_badge(r["status"]) if r else '<span class="badge" style="background:#5f6368">NO ITEM</span>'
+            item = db.get_item(r["item_id"]) if r else None
+            st.markdown(f"{label} **{c['type'].replace('_', ' ')}**" + (f" on {item_label(item)}" if item else ""),
+                        unsafe_allow_html=True)
+            st.markdown(f"> {c['exact_quote']}")
+            if r:
+                st.markdown(f"*{r['reason']}*")
+                if r.get("evidence_only"):
+                    st.warning("Found inside a document: evidence only, it did not change the status.")
+    st.subheader("Items")
+    for r in result["items"]:
+        item = db.get_item(r["item_id"]) or r
+        warn = " ⚠️" if r.get("warning") else ""
+        st.markdown(f"{status_badge(r['status'])} {item_label(item)}{warn}: {r['reason']}", unsafe_allow_html=True)
+    if result["unverified"]:
+        with st.expander(f"{len(result['unverified'])} unverified claim(s) ignored: quote not found word for word"):
+            for c in result["unverified"]:
+                st.markdown(f"- {c['type']}: \"{c['exact_quote']}\"")
+    sent = [r for r in result["items"] if r["status"] in ("conflicting", "held")]
+    if sent:
+        st.info(f"{len(sent)} conflicting/held item(s) sent to Fiona's page.")
+    st.caption(f"{len(result['changes'])} status change(s) logged this run.")
+
+
 items, real, error = load_items()
 if not real:
     st.warning(f"Pipeline unavailable ({error}): showing 5 SAMPLE items.")
 
-page = st.sidebar.radio("Page", ["Tom: this week's chase", "Fiona: needs a person"])
+page = st.sidebar.radio("Page", ["Tom: this week's chase", "Fiona: needs a person", "Replies"])
 if st.sidebar.button("Refresh data"):
     load_items.clear()
     load_draft.clear()
@@ -159,7 +270,7 @@ if page == "Tom: this week's chase":
         c1.download_button("Download chaser.txt", sent_text, file_name="chaser.txt")
         c2.link_button("Open in email app", f"mailto:?subject={quote('Quick VAT queries')}&body={quote(sent_text)}")
 
-else:
+elif page == "Fiona: needs a person":
     st.title("Fiona: needs a person")
     review = [it for it in items if level(it["confidence"]) == "low" or it["guess"] == "unknown"]
     if not review:
@@ -182,3 +293,7 @@ else:
                 st.success("Approved: this question will go to the client. Saved to data/outbox/decisions.csv")
             elif decision == "rejected":
                 st.error("Rejected: this item will not be chased. Saved to data/outbox/decisions.csv")
+    show_reply_queue()
+
+else:
+    show_replies_page()

@@ -62,7 +62,8 @@ CREATE TABLE IF NOT EXISTS events (
     old_status TEXT,
     new_status TEXT NOT NULL,
     actor      TEXT NOT NULL,
-    time       TEXT NOT NULL
+    time       TEXT NOT NULL,
+    reason     TEXT
 );
 """
 
@@ -93,6 +94,9 @@ def init_db(path: Path | str | None = None) -> None:
     """Create all tables if they do not exist."""
     with get_connection(path) as conn:
         conn.executescript(SCHEMA)
+        columns = {row["name"] for row in conn.execute("PRAGMA table_info(events)")}
+        if "reason" not in columns:
+            conn.execute("ALTER TABLE events ADD COLUMN reason TEXT")
 
 
 def upsert_item(item: dict, conn: sqlite3.Connection | None = None) -> None:
@@ -224,7 +228,7 @@ def update_status(
 ) -> dict:
     """Change an item's status and ALWAYS write an events row, in one transaction.
 
-    Returns ``{"item_id", "old_status", "new_status", "actor", "time"}``.
+    Returns ``{"item_id", "old_status", "new_status", "actor", "time", "reason"}``.
     """
     if new_status not in STATUSES:
         raise ValueError(f"invalid status: {new_status}")
@@ -244,10 +248,11 @@ def update_status(
                     "UPDATE items SET status = ?, reason = ? WHERE id = ?", (new_status, reason, item_id)
                 )
             conn.execute(
-                "INSERT INTO events (item_id, old_status, new_status, actor, time) VALUES (?, ?, ?, ?, ?)",
-                (item_id, old_status, new_status, actor, time),
+                "INSERT INTO events (item_id, old_status, new_status, actor, time, reason) VALUES (?, ?, ?, ?, ?, ?)",
+                (item_id, old_status, new_status, actor, time, reason),
             )
-        return {"item_id": item_id, "old_status": old_status, "new_status": new_status, "actor": actor, "time": time}
+        return {"item_id": item_id, "old_status": old_status, "new_status": new_status, "actor": actor, "time": time,
+                "reason": reason}
     finally:
         if own:
             conn.close()

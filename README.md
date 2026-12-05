@@ -26,8 +26,8 @@ python data/starter/check.py  # validate the pack's starter data
 | --- | --- |
 | `db.py` | SQLite tables `items`, `messages`, `claims`, `events`. Money is `Decimal`, never float. `update_status()` always writes an `events` row. Statuses: `open`, `cleared`, `conflicting`, `held`. |
 | `pipeline.py` | `run_gap_analysis()` returns the top 5 items with guess and evidence. `draft_chaser(items)` returns message text. |
-| `claims.py` | `extract_claims(message_id)` stores and returns claims with verbatim quotes. |
-| `rules.py` | `process_reply(message_id)` returns the status changes applied. |
+| `claims.py` | `extract_claims(message)` splits a reply (file path, message id or dict) into claims via AI JSON (plain-code fallback without `OPENAI_API_KEY`); quotes not found word for word are stored `verified=0` and ignored. |
+| `rules.py` | `process_reply(message)` applies cleared/open/conflicting/held in plain code, raises warning flags, and returns claims, items, flags, summary and changes. Held/conflicting only move via `resolve_item(item_id, status, person)`. |
 | `voice.py` | `speak(text)` returns an audio path or None. `transcribe(audio_path)` returns text. |
 | `api.py` | FastAPI stubs over the above. |
 | `app.py` | Streamlit placeholder page. |
