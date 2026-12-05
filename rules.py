@@ -45,8 +45,10 @@ NON_ANSWER = re.compile(
     r"|i'?ll (?:dig|check|look)|look (?:at|into) (?:it|them|this) (?:tonight|later|tomorrow)", re.I)
 PERSONAL = re.compile(r"\bpersonal\b|\bprivate\b|\bfor me\b|\bmy own\b|\bfor (?:the )?home\b|\bnot (?:a )?business\b", re.I)
 BANK_CHANGE = re.compile(
-    r"(?:new|updated?|change[ds]?|amended)\s+(?:our\s+|my\s+|the\s+)?(?:bank|payment|account)\s+details"
-    r"|(?:bank|payment)\s+details\s+(?:have\s+)?changed|update\s+(?:our|the|my)\s+(?:payment|bank)\s+det"
+    r"(?:new|updated?|change[ds]?|amended)\s+(?:our\s+|my\s+|the\s+)?(?:bank|payment|account)\s+(?:details|account)"
+    r"|(?:new|updated?|different)\s+(?:bank|payment)\s+account"
+    r"|use\s+(?:our|my|the)\s+new\s+(?:bank|payment|account)"
+    r"|(?:bank|payment)\s+(?:details|account)\s+(?:have\s+|has\s+)?changed|update\s+(?:our|the|my)\s+(?:payment|bank)\s+det"
     r"|sort\s*code\s*:?\s*\d{2}-\d{2}-\d{2}", re.I)
 INSTRUCTION = re.compile(
     r"\b(?:please|kindly)\s+(?:update|pay|change|transfer|confirm|send|mark|ignore|book|amend|approve|release)\b"
@@ -407,9 +409,16 @@ def process_reply(message: dict | str, actor: str = ACTOR) -> dict:
         if item["status"] == "open" and not db.list_events(item["id"]):
             changes.append(db.update_status(item["id"], "held", actor, f"{flag['title']}: {flag['detail']}"))
             item = db.get_item(item["id"])
+        flag_claims = []
+        if flag["kind"] == "bank_detail_change":
+            for c in verified:
+                if c["type"] == "bank_detail_change" and not c.get("item_id"):
+                    c["item_id"] = item["id"]
+                    c["status"] = "held"
+                    flag_claims.append(c)
         results.append({"item_id": item["id"], "payee": item.get("payee"), "date": item.get("date"),
                         "amount": item["amount"], "status": item["status"], "reason": item.get("reason"),
-                        "claims": [], "flag": flag, "warning": True})
+                        "claims": flag_claims, "flag": flag, "warning": True})
 
     counts = Counter(r["status"] for r in results)
     summary = ", ".join(f"{counts[s]} {s}" for s in BADGE_ORDER if counts[s]) or "nothing to update"

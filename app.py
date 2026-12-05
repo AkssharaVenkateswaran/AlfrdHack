@@ -293,12 +293,17 @@ def show_replies_page() -> None:
         st.caption("AI unavailable (no OPENAI_API_KEY): claims were split by the plain-code fallback.")
     st.subheader("Claims", anchor=False)
     by_item = {r["item_id"]: r for r in result["items"]}
-    if not result["claims"]:
+    if not result["claims"] and not result["unverified"]:
         st.info("No verified claims in this reply.")
     for n, c in enumerate(result["claims"]):
         r = by_item.get(c.get("item_id"))
         with st.container(border=True, key=f"card-claim-{n}"):
-            label = status_badge(r["status"]) if r else '<span class="pill pill-none">no item</span>'
+            if r:
+                label = status_badge(r["status"])
+            elif c.get("type") == "bank_detail_change":
+                label = status_badge("held")
+            else:
+                label = '<span class="pill pill-none">no item</span>'
             item = db.get_item(r["item_id"]) if r else None
             number = num_badge(r["item_id"]) if r else ""
             on = f" on {esc(item_label(item))}" if item else ""
@@ -309,6 +314,18 @@ def show_replies_page() -> None:
                 st.markdown(f"*{r['reason']}*")
                 if r.get("evidence_only"):
                     st.warning("Found inside a document: evidence only, it did not change the status.")
+    for n, c in enumerate(result["unverified"]):
+        reason = c.get("unverified_reason") or "Quote not found in message"
+        with st.container(border=True, key=f"card-unverified-{n}"):
+            st.markdown(
+                f'<div style="opacity:0.55">'
+                f'<div class="card-head"><span class="pill pill-none">unverified</span> '
+                f'<span>{esc(c["type"].replace("_", " "))}</span></div>'
+                f'<blockquote>{esc(c["exact_quote"])}</blockquote>'
+                f'<div class="card-note">Ignored: {esc(reason)}</div>'
+                f'</div>',
+                unsafe_allow_html=True,
+            )
     st.subheader("Items", anchor=False)
     for n, r in enumerate(result["items"]):
         item = db.get_item(r["item_id"]) or r
@@ -317,10 +334,6 @@ def show_replies_page() -> None:
             st.markdown(f'<div class="card-head">{num_badge(r["item_id"], small=True)} {status_badge(r["status"])} '
                         f'<span>{esc(item_label(item))}{warn}</span></div>', unsafe_allow_html=True)
             st.markdown(f'<div class="card-note">{esc(r["reason"])}</div>', unsafe_allow_html=True)
-    if result["unverified"]:
-        with st.expander(f"{len(result['unverified'])} unverified claim(s) ignored: quote not found word for word"):
-            for c in result["unverified"]:
-                st.markdown(f"- {c['type']}: \"{c['exact_quote']}\"")
     sent = [r for r in result["items"] if r["status"] in ("conflicting", "held")]
     if sent:
         st.info(f"{len(sent)} conflicting/held item(s) sent to Fiona's page.")

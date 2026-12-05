@@ -299,3 +299,55 @@ def test_streamlit_ui_hides_and_shows_voice_controls(monkeypatch):
         assert not at_fiona_on.exception
         mock_post.assert_called_once()
         assert at_fiona_on.session_state["audio-item-fiona-held"] == b"fake-mp3"
+
+
+# --- Spoken amount normalisation, normalised quotes, and full voice transcript --------------------
+
+def test_normalise_spoken_amounts_and_quote_matching():
+    raw = (
+        "Hi, the two eighty five pound to Royal Mail was postage for our online orders. "
+        "The three hundred pound cash was for the market stall float."
+    )
+    norm = claims.normalise_spoken_amounts(raw)
+    assert "£285.00" in norm
+    assert "£300.00" in norm
+    assert claims.amounts_in(raw) == [Decimal("285.00"), Decimal("300.00")]
+
+    # Quote matching tolerates case, punctuation, and spoken numbers vs £ amounts
+    assert claims.find_quote("the £285.00 to royal mail was postage for our online orders", raw) is not None
+    assert claims.find_quote("the £300 cash was for the market stall float", raw) is not None
+    # Reworded / paraphrased quote is still rejected
+    assert claims.find_quote("Royal Mail payment was definitely business postage", raw) is None
+
+
+def test_voice_transcript_royal_mail_atm_and_new_bank_account():
+    import pipeline
+
+    top_items = pipeline.run_gap_analysis()
+    item_1 = top_items[0]  # #1: £300.00 ATM cash withdrawal
+    item_3 = top_items[2]  # #3: £285.00 Royal Mail Online
+
+    transcript = (
+        "Hi, the two eighty five pound to Royal Mail was postage for our online orders. "
+        "The three hundred pound cash was for the market stall float. "
+        "Oh, and please use our new bank account from now on."
+    )
+    msg = claims.message_from_text(transcript, "maya@larkhallcoffee.test", channel="voice")
+    result = rules.process_reply(msg)
+
+    assert not result["unverified"]
+    by_type = [(c["item_id"], c["type"]) for c in result["claims"]]
+    assert (item_3["id"], "explanation") in by_type
+    assert (item_1["id"], "explanation") in by_type
+
+    bank_claims = [c for c in result["claims"] if c["type"] == "bank_detail_change"]
+    assert len(bank_claims) == 1
+    assert bank_claims[0].get("status") == "held"
+    assert bank_claims[0]["item_id"].startswith("flag-")
+
+    held_bank_items = [
+        r for r in result["items"]
+        if r["status"] == "held" and (r.get("flag") or {}).get("kind") == "bank_detail_change"
+    ]
+    assert len(held_bank_items) == 1
+    assert any(i["id"] == held_bank_items[0]["item_id"] and i["status"] == "held" for i in rules.review_queue())

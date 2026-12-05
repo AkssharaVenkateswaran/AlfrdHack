@@ -213,13 +213,125 @@ def firm_staff_names() -> set[str]:
         return set()
 
 
+def _parse_spoken_number(words: list[str]) -> int | None:
+    """Parse spoken English number words (including 'two eighty five' -> 285, 'three hundred' -> 300)."""
+    tokens = [w for w in words if w and w != "and"]
+    if not tokens:
+        return None
+    # Spoken hundreds shorthand: "two eighty five" -> 285, "two eighty" -> 280
+    if (
+        len(tokens) in (2, 3)
+        and tokens[0] in NUMBER_WORDS
+        and 1 <= NUMBER_WORDS[tokens[0]] <= 9
+        and tokens[1] in NUMBER_WORDS
+        and 20 <= NUMBER_WORDS[tokens[1]] <= 90
+    ):
+        val = NUMBER_WORDS[tokens[0]] * 100 + NUMBER_WORDS[tokens[1]]
+        if len(tokens) == 3:
+            if tokens[2] in NUMBER_WORDS and 1 <= NUMBER_WORDS[tokens[2]] <= 9:
+                val += NUMBER_WORDS[tokens[2]]
+            else:
+                return None
+        return val
+    total, current, used = 0, 0, False
+    for word in tokens:
+        if word == "a" and not used:
+            current = 1
+            used = True
+        elif word in NUMBER_WORDS:
+            current += NUMBER_WORDS[word]
+            used = True
+        elif word == "hundred":
+            current = (current or 1) * 100
+            used = True
+        elif word == "thousand":
+            total, current, used = total + (current or 1) * 1000, 0, True
+        else:
+            return None
+    return (total + current) if used and (total + current) > 0 else None
+
+
+_SPOKEN_AMOUNT_RE = re.compile(
+    r"\b((?:(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|"
+    r"fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|"
+    r"hundred|thousand|and|a)[\s-]+)+)(?:pounds?|quid|gbp)\b",
+    re.I,
+)
+
+
+def normalise_spoken_amounts(text: str) -> str:
+    """Replace spoken pound amounts ('two eighty five pound' -> '£285.00') for extraction/matching."""
+    def _replace(m: re.Match) -> str:
+        raw_words = [w for w in re.split(r"[\s-]+", m[1].lower().strip()) if w]
+        # Trim leading filler 'a' unless followed by hundred/thousand
+        lead = ""
+        if raw_words and raw_words[0] == "a" and (len(raw_words) < 2 or raw_words[1] not in ("hundred", "thousand")):
+            lead = m[1][:m[1].lower().find("a") + 1] + " "
+            raw_words = raw_words[1:]
+        value = _parse_spoken_number(raw_words)
+        if value is None:
+            return m[0]
+        return f"{lead}£{value}.00"
+
+    return _SPOKEN_AMOUNT_RE.sub(_replace, text)
+
+
+def _normalised_tokens(text: str) -> list[tuple[str, int, int]]:
+    """Return (normalised_token, start, end) spans in ``text`` ignoring case, punctuation, and spoken numbers."""
+    # First find spoken-amount spans in the original text so we keep accurate character offsets.
+    replacements: list[tuple[int, int, str]] = []
+    for m in _SPOKEN_AMOUNT_RE.finditer(text):
+        norm = normalise_spoken_amounts(m[0])
+        if norm != m[0]:
+            replacements.append((m.start(), m.end(), norm))
+
+    def _emit_segment(seg: str, offset: int, out: list[tuple[str, int, int]]) -> None:
+        # Match currency amounts like £285.00, £285, 285 pounds, 285 pound
+        pattern = re.compile(
+            r"£\s?(\d[\d,]*(?:\.\d{1,2})?)|(\d[\d,]*(?:\.\d{1,2})?)\s?(?:pounds?|quid|gbp)\b|([a-z0-9]+(?:'[a-z]+)?)",
+            re.I,
+        )
+        for tm in pattern.finditer(seg):
+            if tm[1] or tm[2]:
+                num = Decimal((tm[1] or tm[2]).replace(",", ""))
+                tok = f"£{int(num)}" if num == num.to_integral_value() else f"£{num.normalize()}"
+            else:
+                tok = tm[3].lower().replace("'", "")
+            out.append((tok, offset + tm.start(), offset + tm.end()))
+
+    tokens: list[tuple[str, int, int]] = []
+    pos = 0
+    for start, end, norm in replacements:
+        if start > pos:
+            _emit_segment(text[pos:start], pos, tokens)
+        # Emit the normalised currency token(s) mapped to the original [start, end) span
+        sub: list[tuple[str, int, int]] = []
+        _emit_segment(norm, 0, sub)
+        for tok, _, _ in sub:
+            tokens.append((tok, start, end))
+        pos = end
+    if pos < len(text):
+        _emit_segment(text[pos:], pos, tokens)
+    return tokens
+
+
 def find_quote(quote: str, text: str) -> tuple[int, int] | None:
-    """Span of ``quote`` in ``text`` word for word (whitespace may differ), else None."""
+    """Span of ``quote`` in ``text`` after normalising case, punctuation, and spoken numbers, else None."""
     words = (quote or "").split()
     if not words:
         return None
     m = re.search(r"\s+".join(map(re.escape, words)), text)
-    return (m.start(), m.end()) if m else None
+    if m:
+        return (m.start(), m.end())
+    q_tokens = [tok for tok, _, _ in _normalised_tokens(quote)]
+    if not q_tokens:
+        return None
+    t_tokens = _normalised_tokens(text)
+    q_len = len(q_tokens)
+    for idx in range(len(t_tokens) - q_len + 1):
+        if all(t_tokens[idx + j][0] == q_tokens[j] for j in range(q_len)):
+            return (t_tokens[idx][1], t_tokens[idx + q_len - 1][2])
+    return None
 
 
 # --- plain-code fallback splitter -------------------------------------------------------------
@@ -228,7 +340,12 @@ NUMBER_WORDS = {w: n for n, w in enumerate(
     "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen "
     "sixteen seventeen eighteen nineteen".split())}
 NUMBER_WORDS |= {w: 10 * n for n, w in enumerate("_ _ twenty thirty forty fifty sixty seventy eighty ninety".split()) if n > 1}
-BANK_WORDS = re.compile(r"sort code|account (?:number|no)|bank details|payment details|\bIBAN\b|\b\d{2}-\d{2}-\d{2}\b", re.I)
+BANK_WORDS = re.compile(
+    r"sort code|account (?:number|no)|bank details|payment details|\bIBAN\b|\b\d{2}-\d{2}-\d{2}\b"
+    r"|(?:new|updated?|different|changed?)\s+(?:our\s+|my\s+|the\s+)?(?:bank|payment)\s+account"
+    r"|use\s+(?:our|my|the)\s+new\s+(?:bank|payment|account)",
+    re.I,
+)
 DOC_WORDS = re.compile(r"found (?:this|it)|\battached\b|here'?s the (?:receipt|invoice)|(?:i'?ve|i have|just) sent"
                        r"|\bsent (?:it|you|the|over)\b|photo of|receipt (?:is )?(?:attached|here)", re.I)
 INSTRUCTION_WORDS = re.compile(
@@ -237,27 +354,13 @@ INSTRUCTION_WORDS = re.compile(
 
 
 def amounts_in(text: str) -> list[Decimal]:
+    normalised = normalise_spoken_amounts(text)
     found = []
-    for m in re.finditer(r"£\s?(\d[\d,]*(?:\.\d{1,2})?)|(\d[\d,]*(?:\.\d{1,2})?)\s?(?:quid|pounds|gbp)\b", text, re.I):
+    for m in re.finditer(r"£\s?(\d[\d,]*(?:\.\d{1,2})?)|(\d[\d,]*(?:\.\d{1,2})?)\s?(?:quid|pounds?|gbp)\b", normalised, re.I):
         try:
             found.append(Decimal((m[1] or m[2]).replace(",", "")))
         except InvalidOperation:
             pass
-    for m in re.finditer(r"((?:[a-z]+[\s-]+)+)(?:quid|pounds)\b", text, re.I):
-        total, current, used = 0, 0, False
-        for word in re.split(r"[\s-]+", m[1].lower().strip()):
-            if word in NUMBER_WORDS:
-                current += NUMBER_WORDS[word]
-                used = True
-            elif word == "hundred":
-                current = (current or 1) * 100
-                used = True
-            elif word == "thousand":
-                total, current, used = total + (current or 1) * 1000, 0, True
-            elif word not in ("and", "a"):
-                total, current, used = 0, 0, False
-        if used and total + current:
-            found.append(Decimal(total + current))
     return found
 
 
@@ -308,7 +411,7 @@ def fallback_claims(message: dict, items: list[dict]) -> list[dict]:
 
 
 def ai_claims(message: dict, items: list[dict]) -> list[dict] | None:
-    payload = {"message": message["raw_text"],
+    payload = {"message": normalise_spoken_amounts(message["raw_text"]),
                "items": [{"id": i["id"], "date": i.get("date"), "amount": str(i["amount"]), "payee": i.get("payee"),
                           "question": i.get("question"), "our_guess": i.get("guess")} for i in items]}
     result = openai_json(AI_INSTRUCTIONS, payload)
@@ -326,9 +429,12 @@ def verify_claims(raw: list[dict], message: dict, items: list[dict]) -> list[dic
         span = find_quote(quote, message["raw_text"])
         kind = c.get("type") if c.get("type") in CLAIM_TYPES else "other"
         item_ref = c.get("item_ref") if c.get("item_ref") in ids else None
+        reason = None
+        if span is None:
+            reason = "Empty quote" if not quote.strip() else "Quote not found in message"
         out.append({"message_id": message["id"], "item_id": item_ref, "type": kind,
                     "value": None if c.get("value") is None else str(c.get("value")), "exact_quote": quote,
-                    "verified": span is not None, "span": span})
+                    "verified": span is not None, "span": span, "unverified_reason": reason})
     return out
 
 
@@ -365,6 +471,10 @@ def extract_claims(message: dict | str, items: list[dict] | None = None, refresh
         for c in stored:
             c["verified"] = bool(c["verified"])
             c["span"] = find_quote(c["exact_quote"], message["raw_text"]) if c["verified"] else None
+            c["unverified_reason"] = (
+                None if c["verified"]
+                else ("Empty quote" if not (c.get("exact_quote") or "").strip() else "Quote not found in message")
+            )
         return stored
     items = items if items is not None else db.list_items()
     raw = ai_claims(message, items) if message["raw_text"] else []
