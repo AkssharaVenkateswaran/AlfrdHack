@@ -323,9 +323,10 @@ def test_normalise_spoken_amounts_and_quote_matching():
 def test_voice_transcript_royal_mail_atm_and_new_bank_account():
     import pipeline
 
-    top_items = pipeline.run_gap_analysis()
-    item_1 = top_items[0]  # #1: £300.00 ATM cash withdrawal
-    item_3 = top_items[2]  # #3: £285.00 Royal Mail Online
+    pipeline.run_gap_analysis()
+    all_items = db.list_items()
+    atm_item = next(i for i in all_items if i["id"] == "lar-bank-202611-0031")
+    royal_mail_item = next(i for i in all_items if i["id"] == "lar-card-Thameside_Card_2026-11-20-1-35")
 
     transcript = (
         "Hi, the two eighty five pound to Royal Mail was postage for our online orders. "
@@ -337,8 +338,8 @@ def test_voice_transcript_royal_mail_atm_and_new_bank_account():
 
     assert not result["unverified"]
     by_type = [(c["item_id"], c["type"]) for c in result["claims"]]
-    assert (item_3["id"], "explanation") in by_type
-    assert (item_1["id"], "explanation") in by_type
+    assert (royal_mail_item["id"], "explanation") in by_type
+    assert (atm_item["id"], "explanation") in by_type
 
     bank_claims = [c for c in result["claims"] if c["type"] == "bank_detail_change"]
     assert len(bank_claims) == 1

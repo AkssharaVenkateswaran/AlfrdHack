@@ -254,16 +254,29 @@ def show_replies_page() -> None:
         uploaded = u_col.file_uploader("Upload an audio file", type=["mp3", "m4a", "wav", "ogg"],
                                        key="voice_upload")
         recorded = r_col.audio_input("Record a voice note", key="voice_record")
-        audio_input = recorded if recorded is not None else uploaded
-        if audio_input is not None:
-            audio_bytes = audio_input.getvalue()
-            audio_name = getattr(audio_input, "name", None) or "recording.wav"
-            digest = hashlib.sha1(audio_bytes).hexdigest()
-            if st.session_state.get("voice_audio_hash") != digest:
-                with st.spinner("Transcribing voice note..."):
-                    heard = voice.transcribe(audio_bytes, filename=audio_name)
-                st.session_state["voice_audio_hash"] = digest
+        if uploaded is None:
+            st.session_state.pop("voice_upload_hash", None)
+        if recorded is None:
+            st.session_state.pop("voice_record_hash", None)
+        active = None
+        for slot_key, widget_val, default_name in (
+            ("voice_record_hash", recorded, "recording.wav"),
+            ("voice_upload_hash", uploaded, "voice_note.m4a"),
+        ):
+            if widget_val is not None:
+                data = widget_val.getvalue()
+                digest = hashlib.sha1(data).hexdigest()
+                if st.session_state.get(slot_key) != digest:
+                    active = (slot_key, data, getattr(widget_val, "name", None) or default_name, digest)
+                    break
+        if active is not None:
+            slot_key, audio_bytes, audio_name, digest = active
+            with st.spinner("Transcribing voice note..."):
+                heard = voice.transcribe(audio_bytes, filename=audio_name)
+            if heard:
+                st.session_state[slot_key] = digest
                 st.session_state["voice_transcript"] = heard
+                st.session_state.pop("reply_result", None)
         transcript = st.text_area("What we heard", key="voice_transcript", height=160)
         sender = st.text_input("From (email or name)", "maya@larkhallcoffee.test", key="voice_sender")
         if not transcript.strip():
