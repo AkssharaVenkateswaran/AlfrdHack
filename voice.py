@@ -17,9 +17,8 @@ from dotenv import load_dotenv
 load_dotenv()
 
 ELEVENLABS_BASE_URL = "https://api.elevenlabs.io/v1"
-# ElevenLabs Infinity British voice: Eldrin - Crisp British Baritone
-# (replaces legacy Default voice "George", which expires Dec 31, 2026).
-DEFAULT_VOICE_ID = "6WwXjDDEMyNmFG95zycZ"
+# Premade clear, friendly British voice ("Alice") — works on Free and paid ElevenLabs plans.
+DEFAULT_VOICE_ID = "Xb7hH8MSUJpSbSDYk0k2"
 DEFAULT_TTS_MODEL = "eleven_multilingual_v2"
 DEFAULT_STT_MODEL = "scribe_v2"
 DEFAULT_OUTPUT_FORMAT = "mp3_44100_128"
