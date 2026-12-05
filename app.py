@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import csv
+from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
+from urllib.parse import quote
 
 import streamlit as st
 
 ROOT = Path(__file__).parent
 OUTBOX = ROOT / "data" / "outbox" / "chaser.txt"
+DECISIONS = ROOT / "data" / "outbox" / "decisions.csv"
 
 SAMPLE_ITEMS = [
     {"id": f"sample-{n}", "date": d, "amount": Decimal(a), "payee": p, "guess": g, "confidence": Decimal(c),
@@ -33,15 +36,15 @@ h1 {font-size: 2.4rem !important;}
 
 
 @st.cache_data(show_spinner="Running gap analysis...")
-def load_items() -> tuple[list[dict], bool]:
+def load_items() -> tuple[list[dict], bool, str]:
     try:
         import pipeline
         items = pipeline.run_gap_analysis()
         if items:
-            return items, True
+            return items, True, ""
+        return SAMPLE_ITEMS, False, "pipeline returned no items"
     except Exception as exc:  # noqa: BLE001
-        st.session_state["pipeline_error"] = str(exc)
-    return SAMPLE_ITEMS, False
+        return SAMPLE_ITEMS, False, f"{type(exc).__name__}: {exc}"
 
 
 @st.cache_data(show_spinner="Drafting message...")
@@ -93,11 +96,27 @@ def bank_row_text(it: dict) -> str:
     return f"{it['source_file']} row {it['bank_row']}: {it['date']} | {it['payee']} | £{Decimal(it['amount']):,.2f}"
 
 
-items, real = load_items()
+def save_decision(it: dict, decision: str) -> None:
+    DECISIONS.parent.mkdir(parents=True, exist_ok=True)
+    new = not DECISIONS.exists()
+    with DECISIONS.open("a", newline="", encoding="utf-8") as f:
+        w = csv.writer(f)
+        if new:
+            w.writerow(["time", "item_id", "date", "amount", "payee", "decision"])
+        w.writerow([datetime.now().isoformat(timespec="seconds"), it["id"], it["date"], it["amount"], it["payee"], decision])
+    st.session_state[f"d-{it['id']}"] = decision
+
+
+items, real, error = load_items()
 if not real:
-    st.warning("Pipeline unavailable: showing 5 SAMPLE items.")
+    st.warning(f"Pipeline unavailable ({error}): showing 5 SAMPLE items.")
 
 page = st.sidebar.radio("Page", ["Tom: this week's chase", "Fiona: needs a person"])
+if st.sidebar.button("Refresh data"):
+    load_items.clear()
+    load_draft.clear()
+    st.session_state.pop("draft_text", None)
+    st.rerun()
 
 if page == "Tom: this week's chase":
     st.title("Callback: we ask with a guess, so clients answer in seconds")
@@ -120,11 +139,25 @@ if page == "Tom: this week's chase":
                     st.markdown(f"**Why open:** {it['reason']}")
 
     st.subheader("Message to the client")
-    draft = st.text_area("Edit before sending", load_draft(items[:5], real), height=320)
+    if "draft_text" not in st.session_state:
+        st.session_state["draft_text"] = load_draft(items[:5], real)
+    draft = st.text_area("Edit before sending", st.session_state["draft_text"], height=320)
+    st.session_state["draft_text"] = draft
     if st.button("Approve and send", type="primary"):
-        OUTBOX.parent.mkdir(parents=True, exist_ok=True)
-        OUTBOX.write_text(draft, encoding="utf-8")
-        st.success(f"Saved to {OUTBOX.relative_to(ROOT)}")
+        if not draft.strip():
+            st.error("The message is empty. Write something before sending.")
+        else:
+            OUTBOX.parent.mkdir(parents=True, exist_ok=True)
+            OUTBOX.write_text(draft, encoding="utf-8")
+            st.session_state["sent"] = (datetime.now().strftime("%H:%M:%S"), draft)
+    if "sent" in st.session_state:
+        sent_at, sent_text = st.session_state["sent"]
+        st.success(f"Approved and sent at {sent_at}. Saved to {OUTBOX.relative_to(ROOT)}")
+        with st.expander("Sent message", expanded=True):
+            st.text(sent_text)
+        c1, c2 = st.columns(2)
+        c1.download_button("Download chaser.txt", sent_text, file_name="chaser.txt")
+        c2.link_button("Open in email app", f"mailto:?subject={quote('Quick VAT queries')}&body={quote(sent_text)}")
 
 else:
     st.title("Fiona: needs a person")
@@ -141,11 +174,11 @@ else:
             st.markdown(f"**Question for Fiona:** Is it OK to ask the client: \"{it.get('question') or 'what was this for?'}\"")
             b1, b2, _ = st.columns([1, 1, 6])
             if b1.button("Approve", key=f"ok-{it['id']}"):
-                st.session_state[f"d-{it['id']}"] = "approved"
+                save_decision(it, "approved")
             if b2.button("Reject", key=f"no-{it['id']}"):
-                st.session_state[f"d-{it['id']}"] = "rejected"
+                save_decision(it, "rejected")
             decision = st.session_state.get(f"d-{it['id']}")
             if decision == "approved":
-                st.success("Approved.")
+                st.success("Approved: this question will go to the client. Saved to data/outbox/decisions.csv")
             elif decision == "rejected":
-                st.error("Rejected.")
+                st.error("Rejected: this item will not be chased. Saved to data/outbox/decisions.csv")
