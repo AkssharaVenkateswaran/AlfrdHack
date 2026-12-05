@@ -8,7 +8,7 @@ import guesser
 import loader
 import pipeline
 from loader import WORKED_DIR, document, load_bank_lines, load_stripe
-from matcher import match_bank_lines, stripe_payouts
+from matcher import match_bank_lines, match_card_receipts, stripe_payouts
 from run_engine import worked_report
 
 
@@ -40,6 +40,10 @@ def test_exact_amount_date_fuzzy_payee_and_ambiguity():
     matches, unresolved = match_bank_lines([line], [first, another])
     assert not matches
     assert "Multiple" in unresolved["bank-1"]
+    tracker_copy = {**another, "kind": "costs"}
+    matches, unresolved = match_bank_lines([line], [first, tracker_copy])
+    assert matches == {"bank-1": first}
+    assert not unresolved
     matches, unresolved = match_bank_lines([line, {**line, "id": "bank-2"}], [first])
     assert not matches
     assert set(unresolved) == {"bank-1", "bank-2"}
@@ -49,7 +53,7 @@ def test_exact_amount_date_fuzzy_payee_and_ambiguity():
 
 
 def test_photo_receipt_uses_ocr_row_and_preserves_card_type(monkeypatch):
-    extracted = "BRIXTON BARISTA SUPPLY\nDate: 11/09/2026\nCard ending 5678\nRef: CD-0057\nTOTAL £94.80\n"
+    extracted = "BRIXTON BARISTA SUPPLY\npate: 11/09/2026\nCard ending 5678\nRef: CD-0057\nTOTAL £94.80\n"
     monkeypatch.setattr(loader.subprocess, "run", lambda *_args, **_kwargs: SimpleNamespace(stdout=extracted))
     path = loader.CLIENT_DIR / "receipts" / "IMG_4505.jpg"
     receipt = loader.photo_document(path, "tesseract")
@@ -72,6 +76,20 @@ def test_usd_reference_is_only_matched_within_fx_tolerance():
         assert not match_bank_lines([bad_line], [invoice])[0]
 
 
+def test_receipt_gaps_come_from_statement_not_query_list():
+    charge = document("card-spend", "Example Coffee Ltd", [date(2026, 9, 10)], Decimal("-24.80"),
+                      [{"file": "card.pdf", "row": 3, "page": 1}])
+    receipt = document("credit-card-receipt", "Example Coffee", [date(2026, 9, 10)], Decimal("-24.80"),
+                       [{"file": "receipt.pdf", "row": 4}])
+    unsupported = {**charge, "amount": Decimal("-32.10"), "evidence": [{"file": "card.pdf", "row": 4, "page": 1}]}
+    wrong_month = {**unsupported, "dates": (date(2026, 8, 10),)}
+    matches, gaps = match_card_receipts([charge, receipt, unsupported, wrong_month], {"2026-09"})
+    assert set(matches) == {"lar-card-card-1-3"}
+    assert len(gaps) == 1
+    assert gaps[0]["statement_evidence"] == unsupported["evidence"][0]
+    assert gaps[0]["amount"] == Decimal("-32.10")
+
+
 def test_guesser_falls_back_and_rejects_unavailable_sources(monkeypatch):
     line = {"id": "bank-2", "date": "2026-07-03", "description": "Card 1234 Volt and Co", "amount": Decimal("-30")}
     earlier = {**line, "id": "bank-1", "date": "2026-06-10", "source_file": "bank.csv", "bank_row": 2}
@@ -90,6 +108,13 @@ def test_guesser_falls_back_and_rejects_unavailable_sources(monkeypatch):
 def test_pipeline_saves_all_open_items_and_drafts_top_five(tmp_path, monkeypatch):
     monkeypatch.setattr(db, "DB_PATH", tmp_path / "gap-analysis.db")
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    read_workbook = loader.load_workbook
+
+    def reject_query_workbook(path, *args, **kwargs):
+        assert "query-lists" not in path.parts
+        return read_workbook(path, *args, **kwargs)
+
+    monkeypatch.setattr(loader, "load_workbook", reject_query_workbook)
     prior_fx = next(l for l in load_bank_lines(loader.CLIENT_DIR) if "MGC-2026-0815" in l["description"])
     db.init_db()
     db.upsert_item({"id": prior_fx["id"], "amount": prior_fx["amount"], "rank": 1,
@@ -105,14 +130,14 @@ def test_pipeline_saves_all_open_items_and_drafts_top_five(tmp_path, monkeypatch
                and item["evidence"][0]["row"] > 0
                and (item["evidence"][0]["row"] == item["bank_row"] or item["evidence"][0]["page"] > 0)
                for item in saved)
-    assert {item["amount"] for item in items} == {Decimal(str(x)) for x in ("-300", "-84", "-144", "-126", "-92.40")}
-    assert sum(item["bank_row"] is None for item in items) == 3
+    assert any(item["bank_row"] is None for item in items)
+    assert all("query-lists" not in evidence["file"] for item in saved for evidence in item["evidence"])
     assert db.get_item(prior_fx["id"])["status"] == "held"
     assert db.get_item(prior_fx["id"])["rank"] is None
     monkeypatch.setattr(drafter, "openai_json", lambda *_: {"questions": ["missing facts"]})
     chaser = pipeline.draft_chaser(saved)
     assert sum(line[:2].endswith(".") for line in chaser.splitlines()) == 5
-    assert chaser.count("Could you send the receipt?") == 3
+    assert chaser.count("Could you send the receipt?") == sum(item["bank_row"] is None for item in items)
     for item in items:
         assert item["payee"] in chaser
         assert f"£{abs(item['amount']):,.2f}" in chaser

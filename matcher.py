@@ -128,7 +128,7 @@ def match_bank_lines(lines, documents):
             score = name_score(payee, doc["payee"])
             if distance > 7 or score < NAME_SCORE:
                 continue
-            quality = (same_ref, distance == 0, score, -distance)
+            quality = (same_ref, distance == 0, score, -distance, doc["kind"] != "costs")
             key = _document_key(doc)
             existing = candidates.get(key)
             if existing is None or quality > existing[0]:
@@ -138,7 +138,7 @@ def match_bank_lines(lines, documents):
                 for doc in usd[ref]:
                     period = min(doc["dates"]).isoformat()[:7]
                     if match := _fx_match(line, doc, rates.get(period)):
-                        candidates[_document_key(doc)] = (True, False, 0, 0), match
+                        candidates[_document_key(doc)] = (True, False, 0, 0, False), match
         if not candidates:
             open_lines[line["id"]] = "No supporting document with exact GBP amount, similar payee and date within 7 days"
             continue
@@ -168,29 +168,22 @@ def reconcile(client_dir=CLIENT_DIR):
     return match_bank_lines(bank, supporting_documents(client_dir))
 
 
-def owner_query_items(bank, documents, queries):
-    """Locate the accountant's existing queries in original bank/statement records."""
-    confirmed, receipt_gaps = {}, []
-    receipts = [doc for doc in documents if doc["kind"] == "credit-card-receipt"]
-    for when, payee, amount, kind, query_source in queries:
-        if kind == "purpose":
-            candidates = [line for line in bank if day(line["date"]) == when and abs(line["amount"]) == amount
-                          and clean_payee(payee) in clean_payee(line["description"])]
-            if len(candidates) == 1:
-                confirmed[candidates[0]["id"]] = query_source
+def match_card_receipts(documents, months):
+    """Reconcile statement purchases against individual receipts, not the bank debit."""
+    charges = []
+    receipts = [{**doc, "kind": "receipts"} for doc in documents if doc["kind"] == "credit-card-receipt"]
+    for charge in documents:
+        if charge["kind"] != "card-spend" or charge["amount"] >= 0:
             continue
-        candidates = [doc for doc in documents if doc["kind"] == "card-spend" and when in doc["dates"]
-                      and doc["amount"] == -amount and name_score(doc["payee"], payee) >= NAME_SCORE]
-        if len(candidates) != 1 or any(doc["amount"] == -amount and when in doc["dates"]
-                                      and name_score(doc["payee"], payee) >= NAME_SCORE for doc in receipts):
+        when = charge["dates"][0].isoformat()
+        if when[:7] not in months:
             continue
-        charge = candidates[0]
         ref = charge["evidence"][0]
         statement = ref["file"].rsplit("/", 1)[-1].removesuffix(".pdf")
-        receipt_gaps.append({
+        charges.append({
             "id": f"lar-card-{statement}-{ref['page']}-{ref['row']}",
-            "date": when.isoformat(), "amount": charge["amount"], "description": charge["payee"],
+            "date": when, "amount": charge["amount"], "description": charge["payee"],
             "source_file": ref["file"], "bank_row": None, "statement_evidence": ref,
-            "query_evidence": query_source,
         })
-    return confirmed, receipt_gaps
+    matches, open_lines = match_bank_lines(charges, receipts)
+    return matches, [line for line in charges if line["id"] in open_lines]

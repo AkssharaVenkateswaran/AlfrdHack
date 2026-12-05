@@ -170,15 +170,19 @@ def photo_document(path, tesseract):
         return None
     lines = extracted.splitlines()
     payee = next((line.strip() for line in lines if line.strip()), "")
-    date_match = re.search(rf"\bDate:\s*({DMY})", extracted, re.I)
+    date_matches = set(re.findall(rf"\b{DMY}\b", extracted))
     total = next(((n, line, m[1]) for n, line in enumerate(lines, 1)
                   if (m := re.fullmatch(rf"\s*TOTAL\s+({MONEY})\s*", line, re.I))), None)
-    if not (payee and date_match and total):
+    if not payee or len(date_matches) != 1 or not total:
+        return None
+    try:
+        receipt_date = day(date_matches.pop())
+    except ValueError:
         return None
     kind = "credit-card-receipt" if re.search(r"Card\s+ending\s+5678\b", extracted, re.I) else "receipts"
     ref = re.search(r"\bRef:\s*([A-Z]+-\d+)", extracted, re.I)
     n, text, amount = total
-    return document(kind, payee, [day(date_match[1])], -money(amount), [source(path, n, text)], ref[1] if ref else None)
+    return document(kind, payee, [receipt_date], -money(amount), [source(path, n, text)], ref[1] if ref else None)
 
 
 def spreadsheet_documents(path, bills):
@@ -243,24 +247,3 @@ def load_till(client_dir: Path = CLIENT_DIR) -> list[dict]:
         "amount": money(row["Net Sales"]), "is_card": bool(row["Card Brand"]),
         "evidence": source(path, n, f"{row['Category']}: {row['Net Sales']}"),
     } for path in sorted((client_dir / "till").glob("*.csv")) for n, row in csv_rows(path)]
-
-
-def load_owner_queries():
-    path = DATA_DIR / "firm" / "query-lists" / "Query lists Nov 2026.xlsx"
-    book = load_workbook(path, read_only=True, data_only=True)
-    try:
-        sheet = book.active
-        for n, row in enumerate(sheet.values, 1):
-            sent, client, _, _, _, question, status = row[:7]
-            if client != "Larkhall Coffee Roasters Ltd" or status != "Open" or not question:
-                continue
-            evidence = source(path, n, question, sheet=sheet.title)
-            for date_text, payee, amount in re.findall(
-                    rf"^\s*- ({DMY}): (.+?) \((£[\d,]+\.\d{{2}}), card ending \d+\)", question, re.M):
-                yield day(date_text), payee, money(amount), "receipt", evidence
-            m = re.match(r"GBP ([\d,]+\.\d{2}) .+? on (\d+ \w+) \(([^)]+)\):", question)
-            if m:
-                when = datetime.strptime(f"{m[2]} {day(sent).year}", "%d %B %Y").date()
-                yield when, m[3], money(m[1]), "purpose", evidence
-    finally:
-        book.close()
