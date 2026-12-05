@@ -31,3 +31,18 @@ python data/starter/check.py  # validate the pack's starter data
 | `voice.py` | `speak(text)` returns an audio path or None. `transcribe(audio_path)` returns text. |
 | `api.py` | FastAPI stubs over the above. |
 | `app.py` | Streamlit placeholder page. |
+
+## Chase engine
+
+Finds the bank lines in the open quarter (Sep to Nov 2026) that the data cannot explain, ranks the top 5, and drafts one chaser message to Maya. It ranks blind from the data and does not read Tom's query list.
+
+- `loader.py` reads the bank, card, bills, receipts, sales invoices, Stripe, till, payroll, loan, insurance and remittance files, and keeps the source file and row for every record.
+- `matcher.py` pairs each bank row with a document by exact Decimal amount, fuzzy payee (RapidFuzz) and a 7-day date window. Stripe payouts are checked net of refunds and fees. USD payments within 5% of the HMRC rate count as FX differences. Anything left becomes an `open` item in `db.py`.
+- `guesser.py` uses OpenAI (`OPENAI_API_KEY`) when it is set and otherwise a rule-based guess from the payee. Each guess cites its files and rows, or says `unknown`.
+- `ranker.py` ranks by money at stake, with a penalty for low confidence. Unexplained cash and debit-card spends rank first.
+- `drafter.py` writes one message asking Maya to reply "yes" or correct each guess.
+
+```bash
+pip install -r requirements.txt
+python run_engine.py   # prints the top 5 with source file and row, then the chaser
+```
